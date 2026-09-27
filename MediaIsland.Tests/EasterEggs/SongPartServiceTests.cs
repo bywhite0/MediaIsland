@@ -1,6 +1,7 @@
 using Avalonia.Media;
 using MediaIsland.Controls;
 using MediaIsland.Services.EasterEggs;
+using MediaIsland.Services.Lyrics.Models;
 using MediaIsland.Services.Media;
 using MediaIsland.Tests.Infrastructure;
 using Microsoft.Extensions.Logging;
@@ -172,6 +173,188 @@ public class SongPartServiceTests
         Assert.NotNull(chorus);
         Assert.Same(solo, resolve(S(18)));
         Assert.Same(chorus, resolve(S(39)));
+    }
+
+    private const string TaggedJson = """
+        { "groupAliases": ["Group X"],
+          "singers": { "m": { "kind": "member", "names": ["Member Mu"], "tagNames": ["Mu"], "color": "#FF0000" },
+                       "n": { "kind": "member", "names": ["Member Nu"], "tagNames": ["Nu"], "color": "#00FF00" } },
+          "songs": [ { "titles": ["Song Title"], "duration": "4:00.000", "themeSingers": ["m"],
+                       "parts": [ { "start": "0:10.000", "end": "0:20.000", "singers": ["m"] } ] } ] }
+        """;
+
+    // 每个字一个词、一秒
+    private static LyricsLine TaggedLine(double start, string text, string? translation, bool background = false) =>
+        new(
+            S(start),
+            S(start + text.Length),
+            text,
+            text.Select((ch, i) => new LyricsWord(S(start + i), S(start + i + 1), ch.ToString())).ToArray(),
+            translation,
+            IsBackground: background);
+
+    private static MediaInfo OtherSong(string artist = "Group X") => Media("Other Song", artist, TimeSpan.FromMinutes(3));
+
+    [Fact]
+    public void Outlines_TagPath_ColorsEachLineFromItsTags()
+    {
+        var service = new SongPartService(() => TaggedJson, null);
+        var before = TaggedLine(0, "あい", "plain");
+        var solo = TaggedLine(10, "かき", "【Mu】x");
+        var duo = TaggedLine(20, "さし", "【Mu/Nu】y");
+        var carried = TaggedLine(30, "たち", null);
+        var background = TaggedLine(32, "なに", "【Nu】z", background: true);
+
+        var resolvers = service.OutlineResolversFor(OtherSong(), [before, solo, duo, carried, background]);
+
+        Assert.NotNull(resolvers);
+        Assert.Null(resolvers(before));
+        Assert.Null(resolvers(background));
+        var soloStyle = resolvers(solo)?.Invoke(S(10));
+        Assert.NotNull(soloStyle);
+        Assert.Equal([Red], soloStyle.Colors);
+        Assert.Equal(Red, soloStyle.GlowTint);
+        var duoStyle = resolvers(duo)?.Invoke(S(20));
+        Assert.NotNull(duoStyle);
+        Assert.Equal([Red, Green], duoStyle.Colors);
+        Assert.Null(duoStyle.GlowTint);
+        Assert.Same(duoStyle, resolvers(carried)?.Invoke(S(30)));
+    }
+
+    [Fact]
+    public void Outlines_MidLineSwitch_ResolvesByTime()
+    {
+        var service = new SongPartService(() => TaggedJson, null);
+        var mixed = TaggedLine(10, "あいう漢字", "xx【Nu】yy");
+
+        var resolve = service.OutlineResolversFor(OtherSong(), [TaggedLine(0, "かき", "【Mu】"), mixed])?.Invoke(mixed);
+
+        Assert.NotNull(resolve);
+        Assert.Equal([Red], resolve(S(9))?.Colors); // 早于第一段时取第一段
+        Assert.Equal([Red], resolve(S(12.5))?.Colors);
+        Assert.Equal([Green], resolve(S(13))?.Colors);
+    }
+
+    [Fact]
+    public void Outlines_TagPath_NeedsAGroupArtist()
+    {
+        var service = new SongPartService(() => TaggedJson, null);
+
+        Assert.Null(service.OutlineResolversFor(OtherSong("Someone Else"), [TaggedLine(0, "かき", "【Mu】x")]));
+    }
+
+    [Fact]
+    public void Outlines_BuiltInTableWinsOverTags()
+    {
+        var service = new SongPartService(() => TaggedJson, null);
+        var media = Media("Song Title", "Group X", TimeSpan.FromMinutes(4));
+        var line = TaggedLine(0, "かき", "【Nu】x");
+
+        var resolvers = service.OutlineResolversFor(media, [line]);
+
+        Assert.NotNull(resolvers);
+        Assert.Same(service.OutlineResolverFor(service.Match(media)), resolvers(line));
+    }
+
+    [Fact]
+    public void Outlines_SameInputs_ReturnTheSameInstance()
+    {
+        var service = new SongPartService(() => TaggedJson, null);
+        var media = OtherSong();
+        IReadOnlyList<LyricsLine> lines = [TaggedLine(0, "かき", "【Mu】x")];
+
+        Assert.Same(service.OutlineResolversFor(media, lines), service.OutlineResolversFor(media, lines));
+    }
+
+    [Fact]
+    public void Outlines_NewMediaInstanceForTheSameLyrics_ReusesParsedTags()
+    {
+        // 每次时间线事件都会带来新的 MediaInfo 实例，不能因此每秒重扫全曲
+        var service = new SongPartService(() => TaggedJson, null);
+        var line = TaggedLine(0, "かき", "【Mu】x");
+        IReadOnlyList<LyricsLine> lines = [line];
+
+        var first = service.OutlineResolversFor(OtherSong(), lines);
+        var second = service.OutlineResolversFor(OtherSong(), lines);
+
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.Same(first(line), second(line));
+    }
+
+    [Fact]
+    public void Outlines_NewLyricsForTheSameMedia_AreRecomputed()
+    {
+        var service = new SongPartService(() => TaggedJson, null);
+        var media = OtherSong();
+        var nuLine = TaggedLine(0, "かき", "【Nu】x");
+
+        _ = service.OutlineResolversFor(media, [TaggedLine(0, "かき", "【Mu】x")]);
+        var resolvers = service.OutlineResolversFor(media, [nuLine]);
+
+        Assert.Equal([Green], resolvers?.Invoke(nuLine)?.Invoke(S(0))?.Colors);
+    }
+
+    [Fact]
+    public void Outlines_SameLyricsNewMedia_ReevaluatesTheArtistGate()
+    {
+        // MediaLink 接收端与外部注入先送到歌词、后送到媒体，同一份歌词换了媒体要重新判定艺人
+        var service = new SongPartService(() => TaggedJson, null);
+        IReadOnlyList<LyricsLine> lines = [TaggedLine(0, "かき", "【Mu】x")];
+
+        Assert.Null(service.OutlineResolversFor(OtherSong("Someone Else"), lines));
+        Assert.NotNull(service.OutlineResolversFor(OtherSong(), lines));
+    }
+
+    [Fact]
+    public void Outlines_NothingToColor_ReturnsNull()
+    {
+        var service = new SongPartService(() => TaggedJson, null);
+
+        Assert.Null(service.OutlineResolversFor(OtherSong(), [TaggedLine(0, "かき", "plain")]));
+        Assert.Null(service.OutlineResolversFor(OtherSong(), null));
+        Assert.Null(service.OutlineResolversFor(null, [TaggedLine(0, "かき", "【Mu】x")]));
+    }
+
+    [Fact]
+    public void Outlines_EmptySegment_ResolvesToNull()
+    {
+        // 前面没有可延续的标签，标签前那一段不描边
+        var service = new SongPartService(() => TaggedJson, null);
+        var line = TaggedLine(10, "あいう漢字", "xx【Mu】yy");
+
+        var resolve = service.OutlineResolversFor(OtherSong(), [line])?.Invoke(line);
+
+        Assert.NotNull(resolve);
+        Assert.Null(resolve(S(10)));
+        Assert.Equal([Red], resolve(S(13))?.Colors);
+    }
+
+    [Fact]
+    public void Outlines_ChorusWithNoNamedMembers_ReturnsNull()
+    {
+        // 全曲没有具名标签时合唱成员为空，没有可描边的行
+        var service = new SongPartService(() => TaggedJson, null);
+
+        Assert.Null(service.OutlineResolversFor(OtherSong(), [TaggedLine(0, "かき", "【合】x")]));
+    }
+
+    [Fact]
+    public void Outlines_SongEntryWithoutParts_DoesNotShadowTags()
+    {
+        // 没有 parts 的条目只给进度条用，描边仍取标签
+        const string json = """
+            { "groupAliases": ["Group X"],
+              "singers": { "m": { "kind": "member", "names": ["Member Mu"], "tagNames": ["Mu"], "color": "#FF0000" },
+                           "n": { "kind": "member", "names": ["Member Nu"], "tagNames": ["Nu"], "color": "#00FF00" } },
+              "songs": [ { "titles": ["Song Title"], "duration": "4:00.000", "themeSingers": ["m"], "parts": [] } ] }
+            """;
+        var service = new SongPartService(() => json, null);
+        var media = Media("Song Title", "Group X", TimeSpan.FromMinutes(4));
+        var line = TaggedLine(0, "かき", "【Nu】x");
+
+        Assert.Null(service.OutlineResolverFor(service.Match(media)));
+        Assert.Equal([Green], service.OutlineResolversFor(media, [line])?.Invoke(line)?.Invoke(S(0))?.Colors);
     }
 
     [ShippedSongPartsFact]

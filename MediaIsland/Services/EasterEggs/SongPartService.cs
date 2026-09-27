@@ -1,5 +1,6 @@
 using Avalonia.Platform;
 using MediaIsland.Controls;
+using MediaIsland.Services.Lyrics.Models;
 using MediaIsland.Services.Media;
 using Microsoft.Extensions.Logging;
 
@@ -16,6 +17,15 @@ public sealed class SongPartService
 
     private readonly Dictionary<SongPartSong, Func<TimeSpan, LyricsOutlineStyle?>> _resolvers =
         new(ReferenceEqualityComparer.Instance);
+
+    // 以下字段都只在 _outlineGate 内读写
+    private readonly object _outlineGate = new();
+    private IReadOnlyList<LyricsLine>? _tagLines;
+    private Dictionary<LyricsLine, Func<TimeSpan, LyricsOutlineStyle?>>? _tagResolvers;
+    private bool _hasLastOutlines;
+    private MediaInfo? _lastOutlineMedia;
+    private IReadOnlyList<LyricsLine>? _lastOutlineLines;
+    private Func<LyricsLine, Func<TimeSpan, LyricsOutlineStyle?>?>? _lastOutlines;
 
     public SongPartService(ILogger<SongPartService>? logger = null)
         : this(ReadResource, logger)
@@ -68,12 +78,12 @@ public sealed class SongPartService
             : SongPartMatcher.Match(info.Title, info.Artist, info.Duration, Catalog);
 
     /// <summary>
-    /// 只有歌割り曲目且时长一致时才有解析函数。同一首歌总是返回同一实例，
-    /// 组件每帧赋值给渲染器时不会触发属性变化与排版重建。
+    /// 只有歌割り曲目时长一致、且带有歌割り片段时才有解析函数；没有片段的条目只给进度条用，不挡住标签描边。
+    /// 同一首歌总是返回同一实例，组件每帧赋值给渲染器时不会触发属性变化与排版重建。
     /// </summary>
     public Func<TimeSpan, LyricsOutlineStyle?>? OutlineResolverFor(SongPartMatch match)
     {
-        if (match is not SongPartMatch.Song { PartsEnabled: true } song)
+        if (match is not SongPartMatch.Song { PartsEnabled: true } song || song.Value.Parts.Count == 0)
         {
             return null;
         }
@@ -88,6 +98,115 @@ public sealed class SongPartService
 
             return resolver;
         }
+    }
+
+    /// <summary>
+    /// 按行给出描边解析函数：内置歌割り表优先（整首同一个解析函数），否则取歌词译文里的【】演唱者标签。
+    /// 组件每帧调用：按两个参数的引用缓存，同一媒体与同一份歌词只算一次；标签按歌词引用只解析一次，
+    /// 时间线事件带来新的媒体实例时不会重扫全曲。
+    /// </summary>
+    public Func<LyricsLine, Func<TimeSpan, LyricsOutlineStyle?>?>? OutlineResolversFor(
+        MediaInfo? info,
+        IReadOnlyList<LyricsLine>? lines)
+    {
+        lock (_outlineGate)
+        {
+            if (!_hasLastOutlines ||
+                !ReferenceEquals(info, _lastOutlineMedia) ||
+                !ReferenceEquals(lines, _lastOutlineLines))
+            {
+                _lastOutlines = ComputeOutlines(info, lines);
+                _lastOutlineMedia = info;
+                _lastOutlineLines = lines;
+                _hasLastOutlines = true;
+            }
+
+            return _lastOutlines;
+        }
+    }
+
+    private Func<LyricsLine, Func<TimeSpan, LyricsOutlineStyle?>?>? ComputeOutlines(
+        MediaInfo? info,
+        IReadOnlyList<LyricsLine>? lines)
+    {
+        var table = OutlineResolverFor(Match(info));
+        if (table is not null)
+        {
+            return _ => table;
+        }
+
+        if (lines is null || lines.Count == 0 || !SongPartMatcher.IsGroupArtist(info?.Artist, Catalog))
+        {
+            return null;
+        }
+
+        if (!ReferenceEquals(lines, _tagLines))
+        {
+            _tagResolvers = CreateTagResolvers(lines, Catalog);
+            _tagLines = lines;
+        }
+
+        var resolvers = _tagResolvers;
+        return resolvers is null ? null : line => resolvers.GetValueOrDefault(line);
+    }
+
+    // 同一组演唱者（解析器保证是同一列表实例）共用一个样式；每行只存很短的分段数组，按时间顺序查，调用不分配
+    private static Dictionary<LyricsLine, Func<TimeSpan, LyricsOutlineStyle?>>? CreateTagResolvers(
+        IReadOnlyList<LyricsLine> lines,
+        SongPartCatalog catalog)
+    {
+        var map = SongPartTagParser.Parse(lines, catalog);
+        if (map is null)
+        {
+            return null;
+        }
+
+        var styles = new Dictionary<IReadOnlyList<SongPartSinger>, LyricsOutlineStyle>(ReferenceEqualityComparer.Instance);
+        var resolvers = new Dictionary<LyricsLine, Func<TimeSpan, LyricsOutlineStyle?>>(ReferenceEqualityComparer.Instance);
+        foreach (var line in lines)
+        {
+            var segments = map.SegmentsFor(line);
+            var starts = new TimeSpan[segments.Count];
+            var lineStyles = new LyricsOutlineStyle?[segments.Count];
+            var anyStyle = false;
+            for (var i = 0; i < segments.Count; i++)
+            {
+                starts[i] = segments[i].Start;
+                var singers = segments[i].Singers;
+                if (singers.Count == 0)
+                {
+                    continue;
+                }
+
+                if (!styles.TryGetValue(singers, out var style))
+                {
+                    style = new LyricsOutlineStyle(singers.Select(s => s.Color).ToArray());
+                    styles[singers] = style;
+                }
+
+                lineStyles[i] = style;
+                anyStyle = true;
+            }
+
+            if (!anyStyle)
+            {
+                continue;
+            }
+
+            // 早于第一段时取第一段
+            resolvers[line] = time =>
+            {
+                var index = 0;
+                while (index + 1 < starts.Length && starts[index + 1] <= time)
+                {
+                    index++;
+                }
+
+                return lineStyles[index];
+            };
+        }
+
+        return resolvers.Count == 0 ? null : resolvers;
     }
 
     // 样式按片段预先建好、按演唱者列表的引用取用：同一区间总是同一实例（渲染器按引用缓存画刷），每次调用也不分配
