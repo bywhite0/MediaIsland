@@ -84,6 +84,10 @@ public sealed class WordLyricsPresenter : Control
     public static readonly StyledProperty<bool> IsWordEmphasisGlowEnabledProperty =
         AvaloniaProperty.Register<WordLyricsPresenter, bool>(nameof(IsWordEmphasisGlowEnabled), true);
 
+    // 歌割り外环：按时间给出演唱者样式；为 null 时不画外环，行为与未接入前一致
+    public static readonly StyledProperty<Func<TimeSpan, LyricsOutlineStyle?>?> OutlineStyleResolverProperty =
+        AvaloniaProperty.Register<WordLyricsPresenter, Func<TimeSpan, LyricsOutlineStyle?>?>(nameof(OutlineStyleResolver));
+
     public static readonly StyledProperty<bool> IsWordEdgeFeatherEnabledProperty =
         AvaloniaProperty.Register<WordLyricsPresenter, bool>(nameof(IsWordEdgeFeatherEnabled), true);
 
@@ -114,6 +118,10 @@ public sealed class WordLyricsPresenter : Control
     private RubyDrawSegment[] _rubySegments = [];
     // 模糊辉光位图缓存：按字素/字号/半径复用，避免逐帧重渲染与重模糊
     private readonly Dictionary<string, GlowBitmapCacheEntry> _glowBitmapCache = new();
+    // 字外环：字形加粗后减去字形本身，与字不重叠，所以半透明底字下不会透出内侧描边
+    private Geometry? _outlineRing;
+    private bool _cachedHasOutline;
+    private readonly Dictionary<LyricsOutlineStyle, IBrush> _outlineBrushCache = new(ReferenceEqualityComparer.Instance);
 
     public LyricsLine? Line
     {
@@ -175,6 +183,12 @@ public sealed class WordLyricsPresenter : Control
         set => SetValue(IsWordEmphasisGlowEnabledProperty, value);
     }
 
+    public Func<TimeSpan, LyricsOutlineStyle?>? OutlineStyleResolver
+    {
+        get => GetValue(OutlineStyleResolverProperty);
+        set => SetValue(OutlineStyleResolverProperty, value);
+    }
+
     public bool IsWordEdgeFeatherEnabled
     {
         get => GetValue(IsWordEdgeFeatherEnabledProperty);
@@ -212,7 +226,8 @@ public sealed class WordLyricsPresenter : Control
             IsWordEmphasisGlowEnabledProperty,
             IsWordEdgeFeatherEnabledProperty,
             IsBackgroundLineProperty,
-            IsRubyEnabledProperty);
+            IsRubyEnabledProperty,
+            OutlineStyleResolverProperty);
         AffectsMeasure<WordLyricsPresenter>(
             LineProperty,
             FontSizeProperty,
@@ -277,12 +292,28 @@ public sealed class WordLyricsPresenter : Control
             return;
         }
 
+        var drawLineOutline = _outlineRing != null &&
+                              Line.Words.Count > 0 &&
+                              _wordStarts.Length == Line.Words.Count;
+        if (drawLineOutline)
+        {
+            DrawLineOutline(context, origin, OutlineMutedOpacity, double.PositiveInfinity);
+        }
+
         // 先用灰色绘制整行歌词，再覆盖已播放部分
         context.DrawText(mutedText, origin);
 
         var filledWidth = ComputeFilledWidth(Position);
         if (filledWidth > 0)
         {
+            if (drawLineOutline)
+            {
+                var sungRight = filledWidth >= _fullText.Width - 0.01
+                    ? double.PositiveInfinity
+                    : origin.X + filledWidth;
+                DrawLineOutline(context, origin, 1, sungRight);
+            }
+
             var clipRect = new Rect(
                 origin.X,
                 origin.Y,
@@ -295,6 +326,32 @@ public sealed class WordLyricsPresenter : Control
         }
 
         DrawRuby(context, origin, foreground);
+    }
+
+    // 整行路径：没有逐字动画时按词取演唱者，逐词裁剪
+    private void DrawLineOutline(DrawingContext context, Point origin, double opacity, double clipRight)
+    {
+        var words = Line!.Words;
+        for (var i = 0; i < words.Count; i++)
+        {
+            var style = ResolveOutline(words[i].StartTime, words[i].EndTime);
+            if (style is null)
+            {
+                continue;
+            }
+
+            var clip = GetOutlineClip(origin, _wordStarts[i], _wordWidths[i]);
+            var right = Math.Min(clip.Right, clipRight);
+            if (right <= clip.X)
+            {
+                continue;
+            }
+
+            using (context.PushClip(new Rect(clip.X, 0, right - clip.X, Bounds.Height)))
+            {
+                DrawOutlineRing(context, origin, style, opacity);
+            }
+        }
     }
 
     private bool ShouldRenderAnimatedWords()
@@ -357,7 +414,8 @@ public sealed class WordLyricsPresenter : Control
                     emphasisBlur,
                     0,
                     1,
-                    position);
+                    position,
+                    ResolveOutline(words[i].StartTime, words[i].EndTime));
                 continue;
             }
 
@@ -389,7 +447,8 @@ public sealed class WordLyricsPresenter : Control
                     emphasisBlur,
                     characterIndex,
                     characters.Length,
-                    position);
+                    position,
+                    ResolveOutline(timing.Start, timing.End));
             }
         }
     }
@@ -412,7 +471,8 @@ public sealed class WordLyricsPresenter : Control
         double emphasisBlur,
         int characterIndex,
         int characterCount,
-        TimeSpan position)
+        TimeSpan position,
+        LyricsOutlineStyle? outline)
     {
         // 高亮、上浮和强调互相独立：高亮可以结束，上浮会保持最终位置，强调则在自己的窗口内归零
         var progress = GetProgress(position, startTime, endTime);
@@ -462,7 +522,8 @@ public sealed class WordLyricsPresenter : Control
             progress,
             scale,
             emphasisBlur,
-            glowLevel);
+            glowLevel,
+            outline);
     }
 
     private void DrawWordLayers(
@@ -476,7 +537,8 @@ public sealed class WordLyricsPresenter : Control
         double progress,
         double scale,
         double emphasisBlur,
-        double glowLevel)
+        double glowLevel,
+        LyricsOutlineStyle? outline)
     {
         if (scale > 1.0001)
         {
@@ -496,7 +558,8 @@ public sealed class WordLyricsPresenter : Control
                     glowGrapheme,
                     progress,
                     emphasisBlur,
-                    glowLevel);
+                    glowLevel,
+                    outline);
             }
 
             return;
@@ -512,7 +575,8 @@ public sealed class WordLyricsPresenter : Control
             glowGrapheme,
             progress,
             emphasisBlur,
-            glowLevel);
+            glowLevel,
+            outline);
     }
 
     private void DrawWordLayersCore(
@@ -525,9 +589,19 @@ public sealed class WordLyricsPresenter : Control
         string glowGrapheme,
         double progress,
         double emphasisBlur,
-        double glowLevel)
+        double glowLevel,
+        LyricsOutlineStyle? outline)
     {
         var wordClip = new Rect(origin.X + wordStart, 0, wordWidth, Bounds.Height);
+        var outlineClip = outline != null ? GetOutlineClip(origin, wordStart, wordWidth) : default;
+        if (outline != null)
+        {
+            using (context.PushClip(outlineClip))
+            {
+                DrawOutlineRing(context, origin, outline, OutlineMutedOpacity);
+            }
+        }
+
         using (context.PushClip(wordClip))
         {
             // 暗色底字与高亮层共用同一位移和缩放，避免上浮后残留重影
@@ -544,7 +618,20 @@ public sealed class WordLyricsPresenter : Control
                 wordWidth,
                 glowGrapheme,
                 emphasisBlur,
-                glowLevel);
+                glowLevel,
+                outline?.GlowTint);
+        }
+
+        // 已唱部分的亮环；羽化进行中时改由 DrawFeatheredWord 在同一遮罩下绘制
+        if (outline != null && progress > 0 && (progress >= 1 || !IsWordEdgeFeatherEnabled))
+        {
+            var sungRight = progress >= 1
+                ? outlineClip.Right
+                : origin.X + wordStart + (wordWidth * progress);
+            using (context.PushClip(new Rect(outlineClip.X, 0, Math.Max(0, sungRight - outlineClip.X), Bounds.Height)))
+            {
+                DrawOutlineRing(context, origin, outline, 1);
+            }
         }
 
         using (context.PushClip(wordClip))
@@ -559,7 +646,7 @@ public sealed class WordLyricsPresenter : Control
             {
                 if (IsWordEdgeFeatherEnabled)
                 {
-                    DrawFeatheredWord(context, activeText, origin, wordStart, wordWidth, progress);
+                    DrawFeatheredWord(context, activeText, origin, wordStart, wordWidth, progress, outline);
                 }
                 else
                 {
@@ -584,7 +671,8 @@ public sealed class WordLyricsPresenter : Control
         double wordWidth,
         string glowGrapheme,
         double emphasisBlur,
-        double glowLevel)
+        double glowLevel,
+        Color? tint)
     {
         if (emphasisBlur <= 0 || wordWidth <= 0 || glowLevel <= 0.001)
         {
@@ -600,7 +688,7 @@ public sealed class WordLyricsPresenter : Control
         // AMLL: text-shadow 0 0 min(0.3, blur*0.3)em rgba(255,255,255, empEasing*blur)
         // 原始 alpha 经高斯后会被稀释；这里做视觉增益，上限 1。
         var opacity = Math.Clamp(glowLevel * WordEmphasisGlowOpacityBoost, 0, 1);
-        if (!TryGetGlowBitmap(glowGrapheme, radius, out var glowBitmap, out var pad))
+        if (!TryGetGlowBitmap(glowGrapheme, radius, tint, out var glowBitmap, out var pad))
         {
             // 离屏渲染不可用时退回环状采样，仍使用单字文本避免邻字泄漏。
             DrawEmphasisGlowFallback(
@@ -610,7 +698,8 @@ public sealed class WordLyricsPresenter : Control
                 wordWidth,
                 glowGrapheme,
                 radius,
-                opacity);
+                opacity,
+                tint);
             return;
         }
 
@@ -634,9 +723,10 @@ public sealed class WordLyricsPresenter : Control
         double wordWidth,
         string glowGrapheme,
         double radius,
-        double opacity)
+        double opacity,
+        Color? tint)
     {
-        var glowChar = CreateFormatted(glowGrapheme, Brushes.White);
+        var glowChar = CreateFormatted(glowGrapheme, tint is { } t ? new SolidColorBrush(t) : Brushes.White);
         var glowOrigin = new Point(origin.X + wordStart, origin.Y);
         var glyphWidth = Math.Max(wordWidth, glowChar.Width);
         var glyphHeight = Math.Max(_fullText?.Height ?? FontSize * 1.2, glowChar.Height);
@@ -683,6 +773,7 @@ public sealed class WordLyricsPresenter : Control
     private bool TryGetGlowBitmap(
         string glowGrapheme,
         double radius,
+        Color? tint,
         out Bitmap bitmap,
         out double pad)
     {
@@ -713,7 +804,8 @@ public sealed class WordLyricsPresenter : Control
             radiusPx.ToString(CultureInfo.InvariantCulture) + "\u001f" +
             pixelWidth.ToString(CultureInfo.InvariantCulture) + "x" +
             pixelHeight.ToString(CultureInfo.InvariantCulture) + "\u001f" +
-            (FontFamily?.ToString() ?? string.Empty);
+            (FontFamily?.ToString() ?? string.Empty) + "\u001f" +
+            (tint?.ToUInt32().ToString("X8", CultureInfo.InvariantCulture) ?? "white");
         if (_glowBitmapCache.TryGetValue(cacheKey, out var cached))
         {
             bitmap = cached.Bitmap;
@@ -752,7 +844,7 @@ public sealed class WordLyricsPresenter : Control
             // 核半径略收，更接近文字阴影的观感，避免糊成一片
             var blurRadiusPx = Math.Max(1, (int)Math.Round(radiusPx * 0.7));
             var blurredPixels = BlurBgra8888(sourcePixels, pixelWidth, pixelHeight, blurRadiusPx);
-            TintPremultipliedGlow(blurredPixels, Colors.White);
+            TintPremultipliedGlow(blurredPixels, tint ?? Colors.White);
             var writeable = new WriteableBitmap(
                 pixelSize,
                 dpi,
@@ -946,7 +1038,8 @@ public sealed class WordLyricsPresenter : Control
         Point lineOrigin,
         double wordStart,
         double wordWidth,
-        double progress)
+        double progress,
+        LyricsOutlineStyle? outline = null)
     {
         // 渐变边缘向未填充区域延伸，避免进度跳动时出现硬切线
         var filledWidth = wordWidth * progress;
@@ -972,6 +1065,11 @@ public sealed class WordLyricsPresenter : Control
         using (context.PushClip(maskBounds))
         using (context.PushOpacityMask(edgeMask, maskBounds))
         {
+            if (outline != null)
+            {
+                DrawOutlineRing(context, lineOrigin, outline, 1);
+            }
+
             context.DrawText(activeText, lineOrigin);
         }
     }
@@ -1478,7 +1576,8 @@ public sealed class WordLyricsPresenter : Control
             Math.Abs(_cachedFontSize - FontSize) < 0.01 &&
             _cachedFontWeight == FontWeight &&
             Equals(_cachedFontFamily, FontFamily) &&
-            _cachedIsRubyEnabled == IsRubyEnabled)
+            _cachedIsRubyEnabled == IsRubyEnabled &&
+            _cachedHasOutline == (OutlineStyleResolver != null))
         {
             return;
         }
@@ -1496,6 +1595,77 @@ public sealed class WordLyricsPresenter : Control
         _fullText = CreateFormatted(text, brush);
         BuildWordMetrics(line, brush);
         BuildRubyMetrics(line, brush);
+        _cachedHasOutline = OutlineStyleResolver != null;
+        _outlineBrushCache.Clear();
+        _outlineRing = _cachedHasOutline ? BuildOutlineRing(_fullText, FontSize) : null;
+    }
+
+    private static Geometry? BuildOutlineRing(FormattedText text, double fontSize)
+    {
+        var glyphs = text.BuildGeometry(new Point(0, 0));
+        if (glyphs is null)
+        {
+            return null;
+        }
+
+        // 画笔居中压在轮廓上，两倍宽才能在字外留出一个环宽
+        var pen = new Pen(Brushes.Black, GetOutlineThickness(fontSize) * 2, lineJoin: PenLineJoin.Round);
+        var widened = glyphs.GetWidenedGeometry(pen);
+        return widened is null ? null : new CombinedGeometry(GeometryCombineMode.Exclude, widened, glyphs);
+    }
+
+    private LyricsOutlineStyle? ResolveOutline(TimeSpan start, TimeSpan end) =>
+        _outlineRing is null ? null : OutlineStyleResolver?.Invoke(GetOutlineSampleTime(start, end));
+
+    private IBrush GetOutlineBrush(LyricsOutlineStyle style)
+    {
+        if (_outlineBrushCache.TryGetValue(style, out var cached))
+        {
+            return cached;
+        }
+
+        IBrush brush;
+        if (style.Colors.Count == 1)
+        {
+            brush = new SolidColorBrush(style.Colors[0]);
+        }
+        else
+        {
+            // 绝对坐标横跨整行：逐字位移时各字取到同一条连续渐变
+            var gradient = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Absolute),
+                EndPoint = new RelativePoint(Math.Max(1, _fullText!.Width), 0, RelativeUnit.Absolute)
+            };
+            foreach (var (color, offset) in GetOutlineGradientStops(style.Colors))
+            {
+                gradient.GradientStops.Add(new GradientStop(color, offset));
+            }
+
+            brush = gradient;
+        }
+
+        _outlineBrushCache[style] = brush;
+        return brush;
+    }
+
+    private void DrawOutlineRing(DrawingContext context, Point origin, LyricsOutlineStyle style, double opacity)
+    {
+        using (context.PushOpacity(opacity))
+        using (context.PushTransform(Matrix.CreateTranslation(origin.X, origin.Y)))
+        {
+            context.DrawGeometry(GetOutlineBrush(style), null, _outlineRing!);
+        }
+    }
+
+    // 行首字向左、行末字向右外扩一个环宽，否则那截环会被字符裁剪切掉；
+    // 中间的字不外扩，否则半透明的环会在相邻字交界处叠画两次
+    private Rect GetOutlineClip(Point origin, double wordStart, double wordWidth)
+    {
+        var ring = GetOutlineThickness(FontSize);
+        var left = wordStart <= 0.01 ? ring : 0;
+        var right = wordStart + wordWidth >= _fullText!.Width - 0.01 ? ring : 0;
+        return new Rect(origin.X + wordStart - left, 0, wordWidth + left + right, Bounds.Height);
     }
 
     private void BuildRubyMetrics(LyricsLine? line, IBrush brush)
