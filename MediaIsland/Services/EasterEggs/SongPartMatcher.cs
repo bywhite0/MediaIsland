@@ -39,8 +39,7 @@ public static class SongPartMatcher
 
         var normalizedTitle = Normalize(title);
         var normalizedArtist = Normalize(artist);
-        var groupNames = catalog.GroupAliases.Concat(catalog.Singers.SelectMany(s => s.Names));
-        if (ContainsAny(normalizedArtist, groupNames))
+        if (ContainsGroupName(normalizedArtist, catalog))
         {
             foreach (var song in catalog.Songs)
             {
@@ -63,6 +62,16 @@ public static class SongPartMatcher
 
         return SongPartMatch.NoMatch.Instance;
     }
+
+    /// <summary>
+    /// 艺人是否属于本组：含团名别名或任一演唱者全名（不看标签名）。标签路径据此把关，
+    /// 免得别的团体译文里恰好出现「泉」「慈」这类单字名被当成演唱者。
+    /// </summary>
+    internal static bool IsGroupArtist(string? artist, SongPartCatalog catalog) =>
+        !string.IsNullOrWhiteSpace(artist) && ContainsGroupName(Normalize(artist), catalog);
+
+    private static bool ContainsGroupName(string normalizedArtist, SongPartCatalog catalog) =>
+        ContainsAny(normalizedArtist, catalog.GroupAliases.Concat(catalog.Singers.SelectMany(s => s.Names)));
 
     internal static string Normalize(string text)
     {

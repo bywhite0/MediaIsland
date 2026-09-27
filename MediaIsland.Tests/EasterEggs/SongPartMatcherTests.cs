@@ -157,4 +157,30 @@ public class SongPartMatcherTests
         Assert.IsType<SongPartMatch.NoMatch>(
             SongPartMatcher.Match("Song Title", "Group X", SongDuration, SongPartCatalog.Empty));
     }
+
+    private static readonly SongPartCatalog TaggedCatalog = SongPartCatalog.Parse("""
+        { "groupAliases": ["Group X"],
+          "singers": { "a": { "kind": "unit", "names": ["Unit Alpha"], "color": "#FF0000" },
+                       "m": { "kind": "member", "names": ["Member Mu"], "tagNames": ["Mu"], "color": "#0000FF" } } }
+        """, out _);
+
+    [Theory]
+    [InlineData("Group X", true)]
+    [InlineData("ｇｒｏｕｐ ｘ feat. Someone", true)]
+    [InlineData("Member Mu", true)]
+    [InlineData("Unit Alpha", true)] // 播放器只报了小队名
+    [InlineData("Mu", false)] // 标签名不参与艺人匹配
+    [InlineData("Someone Else", false)]
+    [InlineData(" ", false)]
+    [InlineData(null, false)]
+    public void IsGroupArtist_UsesAliasesAndFullNamesButNotTagNames(string? artist, bool expected)
+    {
+        Assert.Equal(expected, SongPartMatcher.IsGroupArtist(artist, TaggedCatalog));
+    }
+
+    [Fact]
+    public void IsGroupArtist_EmptyCatalog_MatchesNothing()
+    {
+        Assert.False(SongPartMatcher.IsGroupArtist("Group X", SongPartCatalog.Empty));
+    }
 }
