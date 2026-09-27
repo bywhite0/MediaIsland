@@ -24,4 +24,11 @@
   <ItemGroup>
     <ProjectReference Include="..\MediaIsland\MediaIsland.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- 随附歌割り数据只以真实数据入库；缺席时 ShippedSongPartsFact 跳过 -->
+    <None Include="..\MediaIsland\Assets\EasterEggs\song-parts.json"
+          Link="EasterEggs\song-parts.json"
+          CopyToOutputDirectory="PreserveNewest"
+          Condition="Exists('..\MediaIsland\Assets\EasterEggs\song-parts.json')" />
+  </ItemGroup>
 </Project>

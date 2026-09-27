@@ -9,6 +9,7 @@ using ClassIsland.Shared.Helpers;
 using MediaIsland.Components;
 using MediaIsland.Models;
 using MediaIsland.Services;
+using MediaIsland.Services.EasterEggs;
 using MediaIsland.Services.Lyrics;
 using MediaIsland.Services.Lyrics.Storage;
 using MediaIsland.Services.Lyrics.Models;
@@ -49,6 +50,7 @@ namespace MediaIsland
             services.AddSingleton<MediaPlatformProviderResolver>();
             services.AddSingleton<MediaService>();
             services.AddSingleton<IMediaService>(provider => provider.GetRequiredService<MediaService>());
+            services.AddSingleton<SongPartService>();
             services.AddSingleton<MediaSourceDisplayService>();
             services.AddSingleton<IMediaSourceDisplayService>(provider => provider.GetRequiredService<MediaSourceDisplayService>());
             services.AddSingleton<TtmlNativeParser>();
