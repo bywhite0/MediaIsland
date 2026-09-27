@@ -357,14 +357,18 @@ public class SongPartServiceTests
         Assert.Equal([Green], service.OutlineResolversFor(media, [line])?.Invoke(line)?.Invoke(S(0))?.Colors);
     }
 
+    // 只断言数量与种类，不照抄真实名字与颜色：数据文件本身是唯一来源
     [ShippedSongPartsFact]
     public void ShippedData_ParsesWithoutErrors()
     {
         var catalog = SongPartCatalog.Parse(File.ReadAllText(ShippedSongPartsFactAttribute.ShippedPath), out var errors);
 
         Assert.Empty(errors);
-        Assert.NotEmpty(catalog.Songs);
-        Assert.All(catalog.Songs, song => Assert.NotEmpty(song.Parts));
+        Assert.Equal(6, catalog.GroupAliases.Count);
+        Assert.Equal(4, catalog.Singers.Count(s => s.Kind == SongPartSingerKind.Unit));
+        var members = catalog.Singers.Where(s => s.Kind == SongPartSingerKind.Member).ToList();
+        Assert.Equal(11, members.Count);
+        Assert.All(members, member => Assert.NotEmpty(member.TagNames));
     }
 
     private sealed class ListLogger : ILogger
