@@ -11,7 +11,12 @@ public enum SongPartSingerKind
     Member
 }
 
-public sealed record SongPartSinger(string Id, SongPartSingerKind Kind, IReadOnlyList<string> Names, Color Color);
+public sealed record SongPartSinger(
+    string Id,
+    SongPartSingerKind Kind,
+    IReadOnlyList<string> Names,
+    IReadOnlyList<string> TagNames,
+    Color Color);
 
 public sealed record SongPartSegment(TimeSpan Start, TimeSpan End, IReadOnlyList<SongPartSinger> Singers);
 
@@ -31,6 +36,9 @@ public sealed class SongPartCatalog
     private static readonly Regex TimePattern = new(
         "^([0-9]+):([0-5][0-9])\\.([0-9]{3})$",
         RegexOptions.CultureInvariant);
+
+    /// <summary>标签里的合唱标记；保留字，不能用作演唱者的标签名。</summary>
+    internal const string ChorusTag = "合";
 
     public SongPartCatalog(
         IReadOnlyList<string> groupAliases,
@@ -153,6 +161,8 @@ public sealed class SongPartCatalog
             return singers;
         }
 
+        // 标签名 → 占用它的演唱者 id；键按 SongPartMatcher.Normalize 归一化
+        var claimedTagNames = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var property in map.EnumerateObject())
         {
             var where = $"singers.{property.Name}";
@@ -196,10 +206,48 @@ public sealed class SongPartCatalog
                 continue;
             }
 
-            singers.Add(new SongPartSinger(property.Name, kind, names, color));
+            var tagNames = ReadTagNames(entry, where, property.Name, claimedTagNames, errors);
+            singers.Add(new SongPartSinger(property.Name, kind, names, tagNames, color));
         }
 
         return singers;
+    }
+
+    // 标签名单独成表：「梢」「泉」这类单字名若参与艺人子串匹配会误中别的艺人，只在【】里按全等识别
+    private static List<string> ReadTagNames(
+        JsonElement entry,
+        string where,
+        string owner,
+        Dictionary<string, string> claimed,
+        List<string> errors)
+    {
+        if (entry.TryGetProperty("tagNames", out var value) && value.ValueKind != JsonValueKind.Array)
+        {
+            errors.Add($"{where}.tagNames：必须是数组，已忽略");
+            return [];
+        }
+
+        var tagNames = new List<string>();
+        foreach (var name in ReadNames(entry, "tagNames", $"{where}.tagNames", errors))
+        {
+            var key = SongPartMatcher.Normalize(name);
+            if (key == ChorusTag)
+            {
+                errors.Add($"{where}.tagNames：「{ChorusTag}」是合唱标记，不能用作名字，已忽略");
+                continue;
+            }
+
+            if (claimed.TryGetValue(key, out var other))
+            {
+                errors.Add($"{where}.tagNames：「{name}」已被 {other} 使用，已忽略");
+                continue;
+            }
+
+            claimed[key] = owner;
+            tagNames.Add(name);
+        }
+
+        return tagNames;
     }
 
     private static List<SongPartSong> ReadSongs(JsonElement root, List<SongPartSinger> singers, List<string> errors)

@@ -6,9 +6,9 @@ namespace MediaIsland.Tests.EasterEggs;
 
 public class SongPartMatcherTests
 {
-    private static readonly SongPartSinger UnitAlpha = new("a", SongPartSingerKind.Unit, ["Unit Alpha"], Color.Parse("#FF0000"));
-    private static readonly SongPartSinger UnitBeta = new("b", SongPartSingerKind.Unit, ["Unit Beta"], Color.Parse("#00FF00"));
-    private static readonly SongPartSinger MemberMu = new("m", SongPartSingerKind.Member, ["Member Mu"], Color.Parse("#0000FF"));
+    private static readonly SongPartSinger UnitAlpha = new("a", SongPartSingerKind.Unit, ["Unit Alpha"], [], Color.Parse("#FF0000"));
+    private static readonly SongPartSinger UnitBeta = new("b", SongPartSingerKind.Unit, ["Unit Beta"], [], Color.Parse("#00FF00"));
+    private static readonly SongPartSinger MemberMu = new("m", SongPartSingerKind.Member, ["Member Mu"], [], Color.Parse("#0000FF"));
     private static readonly TimeSpan SongDuration = TimeSpan.FromMinutes(4);
 
     private static readonly SongPartSong TheSong = new(["Song Title"], SongDuration, [UnitAlpha, UnitBeta], []);
@@ -144,7 +144,7 @@ public class SongPartMatcherTests
     public void BlankNamesInCatalog_NeverMatchEverything()
     {
         // 目录本身会丢弃空名；这里防的是直接构造的目录
-        var blankUnit = new SongPartSinger("x", SongPartSingerKind.Unit, [" "], Color.Parse("#FF0000"));
+        var blankUnit = new SongPartSinger("x", SongPartSingerKind.Unit, [" "], [], Color.Parse("#FF0000"));
         var catalog = new SongPartCatalog([""], [blankUnit], [TheSong]);
 
         Assert.IsType<SongPartMatch.NoMatch>(

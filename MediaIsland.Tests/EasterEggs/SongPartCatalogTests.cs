@@ -341,4 +341,66 @@ public class SongPartCatalogTests
     {
         Assert.False(SongPartCatalog.TryParseTime(text, out _));
     }
+
+    private static string SingersOnly(string singers) => $$"""{ "singers": { {{singers}} } }""";
+
+    [Fact]
+    public void TagNames_AreReadTrimmedAndOptional()
+    {
+        var catalog = SongPartCatalog.Parse(SingersOnly("""
+            "m": { "kind": "member", "names": ["Member Mu"], "tagNames": [" Mu ", "Mu-chan"], "color": "#0000FF" },
+            "a": { "kind": "unit", "names": ["Unit Alpha"], "color": "#FF0000" }
+            """), out var errors);
+
+        Assert.Empty(errors);
+        Assert.Equal(["Mu", "Mu-chan"], catalog.Singers[0].TagNames);
+        Assert.Empty(catalog.Singers[1].TagNames);
+    }
+
+    [Fact]
+    public void TagNames_BlankEntries_AreDroppedWithOneErrorEach()
+    {
+        var catalog = SongPartCatalog.Parse(SingersOnly("""
+            "m": { "kind": "member", "names": ["Member Mu"], "tagNames": ["", "Mu", " "], "color": "#0000FF" }
+            """), out var errors);
+
+        Assert.Equal(2, errors.Count);
+        Assert.Equal(["Mu"], Assert.Single(catalog.Singers).TagNames);
+    }
+
+    [Fact]
+    public void TagNames_AlreadyUsedByAnotherSinger_StayWithTheFirst()
+    {
+        // 比对前做 NFKC 并忽略大小写：全角的「ｒｈｏ」与「Rho」是同一个标签名
+        var catalog = SongPartCatalog.Parse(SingersOnly("""
+            "a": { "kind": "unit", "names": ["Unit Alpha"], "tagNames": ["Rho"], "color": "#FF0000" },
+            "m": { "kind": "member", "names": ["Member Mu"], "tagNames": ["ｒｈｏ", "Mu"], "color": "#0000FF" }
+            """), out var errors);
+
+        Assert.Single(errors);
+        Assert.Equal(["Rho"], catalog.Singers[0].TagNames);
+        Assert.Equal(["Mu"], catalog.Singers[1].TagNames);
+    }
+
+    [Fact]
+    public void TagNames_ChorusMarker_IsRejected()
+    {
+        var catalog = SongPartCatalog.Parse(SingersOnly("""
+            "m": { "kind": "member", "names": ["Member Mu"], "tagNames": ["合", "Mu"], "color": "#0000FF" }
+            """), out var errors);
+
+        Assert.Single(errors);
+        Assert.Equal(["Mu"], Assert.Single(catalog.Singers).TagNames);
+    }
+
+    [Fact]
+    public void TagNames_NotAnArray_IsIgnoredButTheSingerIsKept()
+    {
+        var catalog = SongPartCatalog.Parse(SingersOnly("""
+            "m": { "kind": "member", "names": ["Member Mu"], "tagNames": "Mu", "color": "#0000FF" }
+            """), out var errors);
+
+        Assert.Single(errors);
+        Assert.Empty(Assert.Single(catalog.Singers).TagNames);
+    }
 }

@@ -9,9 +9,9 @@ public class SongPartMapTests
     private static readonly Color Red = Color.Parse("#FF0000");
     private static readonly Color Green = Color.Parse("#00FF00");
     private static readonly Color Blue = Color.Parse("#0000FF");
-    private static readonly SongPartSinger A = new("a", SongPartSingerKind.Unit, ["Unit Alpha"], Red);
-    private static readonly SongPartSinger B = new("b", SongPartSingerKind.Unit, ["Unit Beta"], Green);
-    private static readonly SongPartSinger M = new("m", SongPartSingerKind.Member, ["Member Mu"], Blue);
+    private static readonly SongPartSinger A = new("a", SongPartSingerKind.Unit, ["Unit Alpha"], [], Red);
+    private static readonly SongPartSinger B = new("b", SongPartSingerKind.Unit, ["Unit Beta"], [], Green);
+    private static readonly SongPartSinger M = new("m", SongPartSingerKind.Member, ["Member Mu"], [], Blue);
 
     private static readonly SongPartSong Song = new(
         ["Song Title"],
