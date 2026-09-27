@@ -9,6 +9,7 @@ using ClassIsland.Core.Attributes;
 using ClassIsland.Shared.Helpers;
 using MediaIsland.Helpers;
 using MediaIsland.Models;
+using MediaIsland.Services.EasterEggs;
 using MediaIsland.Services.Media;
 using MediaIsland.Services.Media.SourceDisplay;
 using MediaIsland.Services.MediaLink;
@@ -40,18 +41,22 @@ namespace MediaIsland.Components
         private bool _isLoaded;
         private bool _isIdle;
         private MediaInfo? _currentMediaInfo;
+        private readonly SongPartService? _songParts;
+        private SongPartMatch _songPartMatch = SongPartMatch.NoMatch.Instance;
 
         public NowPlayingComponent(
             ILogger<NowPlayingComponent> logger,
             IMediaService mediaService,
             IMediaSourceDisplayService mediaSourceDisplayService,
-            IEffectiveMediaSource? effectiveSource = null)
+            IEffectiveMediaSource? effectiveSource = null,
+            SongPartService? songParts = null)
         {
             InitializeComponent();
             Logger = logger;
             _mediaService = mediaService;
             _mediaSourceDisplayService = mediaSourceDisplayService;
             _effectiveSource = effectiveSource;
+            _songParts = songParts;
             globalSettings = Plugin.Instance?.Settings
                              ?? ConfigureFileHelper.LoadConfig<PluginSettings>(Path.Combine(Plugin.globalConfigFolder!, "Settings.json"));
             _timelineTimer = new DispatcherTimer
@@ -366,6 +371,7 @@ namespace MediaIsland.Components
                     CoverPlaceholder.IsVisible = true;
                 }
 
+                _songPartMatch = _songParts?.Match(mediaInfo) ?? SongPartMatch.NoMatch.Instance;
                 ApplyProgressBarColor(thumbnail);
             });
         }
@@ -566,18 +572,35 @@ namespace MediaIsland.Components
 
         private void ApplyProgressBarColor(Bitmap? thumbnail)
         {
-            if (globalSettings.ProgressBarColorMode == (int)MediaIsland.Models.ProgressBarColorMode.CoverTheme)
+            var mode = (ProgressBarColorMode)globalSettings.ProgressBarColorMode;
+            // 封面取色要解码位图，只在确实会用到时才做
+            var coverColor = _songPartMatch is SongPartMatch.NoMatch && mode == ProgressBarColorMode.CoverTheme
+                ? CoverThemeColorHelper.TryExtract(thumbnail)
+                : null;
+            var colors = ProgressBarPaintResolver.Resolve(_songPartMatch, mode, coverColor);
+            if (colors is null)
             {
-                var color = CoverThemeColorHelper.TryExtract(thumbnail);
-                if (color is { } coverColor)
-                {
-                    ProgressBar.Foreground = new SolidColorBrush(coverColor);
-                    return;
-                }
+                // ClassIsland 主题色：清除本地值，沿用主题 ProgressBar 前景（Accent）
+                ProgressBar.ClearValue(ProgressBar.ForegroundProperty);
+                return;
             }
 
-            // ClassIsland 主题色：清除本地值，沿用主题 ProgressBar 前景（Accent）
-            ProgressBar.ClearValue(ProgressBar.ForegroundProperty);
+            ProgressBar.Foreground = colors.Count == 1 ? new SolidColorBrush(colors[0]) : CreateThemeGradient(colors);
+        }
+
+        private static LinearGradientBrush CreateThemeGradient(IReadOnlyList<Color> colors)
+        {
+            var gradient = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0.5, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative)
+            };
+            for (var i = 0; i < colors.Count; i++)
+            {
+                gradient.GradientStops.Add(new GradientStop(colors[i], (double)i / (colors.Count - 1)));
+            }
+
+            return gradient;
         }
 
     }
