@@ -50,6 +50,7 @@ public sealed class WordLyricsPresenter : Control
     // AMLL 背景行目标不透明度；作用在画刷上，使已完成单词保持约 0.4 的亮度
     private const double BackgroundLineActiveOpacity = 0.4;
     private const double BackgroundLineMutedOpacity = 0.28;
+    internal const double OutlineMutedOpacity = 0.38;
 
     public static readonly StyledProperty<LyricsLine?> LineProperty =
         AvaloniaProperty.Register<WordLyricsPresenter, LyricsLine?>(nameof(Line));
@@ -751,7 +752,7 @@ public sealed class WordLyricsPresenter : Control
             // 核半径略收，更接近文字阴影的观感，避免糊成一片
             var blurRadiusPx = Math.Max(1, (int)Math.Round(radiusPx * 0.7));
             var blurredPixels = BlurBgra8888(sourcePixels, pixelWidth, pixelHeight, blurRadiusPx);
-            ForcePremultipliedWhiteGlow(blurredPixels);
+            TintPremultipliedGlow(blurredPixels, Colors.White);
             var writeable = new WriteableBitmap(
                 pixelSize,
                 dpi,
@@ -925,20 +926,6 @@ public sealed class WordLyricsPresenter : Control
             bgra[i + 1] = coverage;
             bgra[i + 2] = coverage;
             bgra[i + 3] = coverage;
-        }
-    }
-
-    /// <summary>
-    /// 模糊后强制为预乘白色，去掉被黑底污染的灰边。
-    /// </summary>
-    private static void ForcePremultipliedWhiteGlow(byte[] bgra)
-    {
-        for (var i = 0; i < bgra.Length; i += 4)
-        {
-            var alpha = bgra[i + 3];
-            bgra[i + 0] = alpha;
-            bgra[i + 1] = alpha;
-            bgra[i + 2] = alpha;
         }
     }
 
@@ -1721,6 +1708,43 @@ public sealed class WordLyricsPresenter : Control
             _typeface,
             FontSize,
             brush);
+    }
+
+    // 字外环宽：随字号变化，过细看不见、过粗会糊住笔画
+    internal static double GetOutlineThickness(double fontSize) => Math.Clamp(fontSize * 0.08, 1, 3);
+
+    // 用字符时间窗的中点查演唱者，避开段落边界处的抖动
+    internal static TimeSpan GetOutlineSampleTime(TimeSpan start, TimeSpan end) =>
+        end <= start ? start : start + ((end - start) / 2);
+
+    internal static (Color Color, double Offset)[] GetOutlineGradientStops(IReadOnlyList<Color> colors)
+    {
+        if (colors.Count == 1)
+        {
+            return [(colors[0], 0), (colors[0], 1)];
+        }
+
+        var stops = new (Color, double)[colors.Count];
+        for (var i = 0; i < colors.Count; i++)
+        {
+            stops[i] = (colors[i], (double)i / (colors.Count - 1));
+        }
+
+        return stops;
+    }
+
+    /// <summary>
+    /// 模糊后按 alpha 重写为预乘的着色值，同时去掉被黑底污染的灰边；白色即原来的纯白辉光。
+    /// </summary>
+    internal static void TintPremultipliedGlow(byte[] bgra, Color tint)
+    {
+        for (var i = 0; i < bgra.Length; i += 4)
+        {
+            var alpha = bgra[i + 3];
+            bgra[i + 0] = (byte)(((tint.B * alpha) + 127) / 255);
+            bgra[i + 1] = (byte)(((tint.G * alpha) + 127) / 255);
+            bgra[i + 2] = (byte)(((tint.R * alpha) + 127) / 255);
+        }
     }
 
     private static IBrush CreateMutedBrush(IBrush foreground) =>

@@ -256,4 +256,100 @@ public class WordLyricsPresenterTests
         Assert.True(blurred[((1 * 3) + 0) * 4 + 3] > 0);
     }
 
+    [Theory]
+    [InlineData(5, 1)]      // 下限
+    [InlineData(20, 1.6)]
+    [InlineData(37.5, 3)]
+    [InlineData(80, 3)]     // 上限
+    public void OutlineThickness_ScalesWithFontSizeWithinBounds(double fontSize, double expected)
+    {
+        Assert.Equal(expected, WordLyricsPresenter.GetOutlineThickness(fontSize), 6);
+    }
+
+    [Fact]
+    public void OutlineSampleTime_IsWindowMidpoint()
+    {
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(1500),
+            WordLyricsPresenter.GetOutlineSampleTime(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public void OutlineSampleTime_DegenerateWindow_UsesStart()
+    {
+        Assert.Equal(
+            TimeSpan.FromSeconds(3),
+            WordLyricsPresenter.GetOutlineSampleTime(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public void OutlineGradientStops_AreEvenlySpaced()
+    {
+        var red = Avalonia.Media.Color.Parse("#FF0000");
+        var green = Avalonia.Media.Color.Parse("#00FF00");
+        var blue = Avalonia.Media.Color.Parse("#0000FF");
+
+        var stops = WordLyricsPresenter.GetOutlineGradientStops([red, green, blue]);
+
+        Assert.Equal([(red, 0.0), (green, 0.5), (blue, 1.0)], stops);
+    }
+
+    [Fact]
+    public void OutlineGradientStops_SingleColor_SpansWholeLine()
+    {
+        var red = Avalonia.Media.Color.Parse("#FF0000");
+
+        Assert.Equal([(red, 0.0), (red, 1.0)], WordLyricsPresenter.GetOutlineGradientStops([red]));
+    }
+
+    [Fact]
+    public void GlowTint_WhiteKeepsPremultipliedWhite()
+    {
+        byte[] pixels = [9, 9, 9, 200, 0, 0, 0, 0];
+
+        WordLyricsPresenter.TintPremultipliedGlow(pixels, Avalonia.Media.Colors.White);
+
+        Assert.Equal([200, 200, 200, 200, 0, 0, 0, 0], pixels);
+    }
+
+    // spec §6.1：不着色的路径必须与改动前逐字节一致，即对每个 alpha 都得到 B=G=R=alpha
+    [Fact]
+    public void GlowTint_WhiteIsByteIdenticalForEveryAlpha()
+    {
+        var pixels = new byte[256 * 4];
+        var expected = new byte[256 * 4];
+        for (var alpha = 0; alpha < 256; alpha++)
+        {
+            // 颜色通道填 255 - alpha，恒不等于 alpha，原样不动就过不了
+            pixels.AsSpan(alpha * 4, 3).Fill((byte)(255 - alpha));
+            pixels[(alpha * 4) + 3] = (byte)alpha;
+            expected.AsSpan(alpha * 4, 4).Fill((byte)alpha);
+        }
+
+        WordLyricsPresenter.TintPremultipliedGlow(pixels, Avalonia.Media.Colors.White);
+
+        Assert.Equal(expected, pixels);
+    }
+
+    [Fact]
+    public void GlowTint_ScalesTintByAlphaAndKeepsAlpha()
+    {
+        // BGRA 预乘：红色 × alpha 128
+        byte[] pixels = [1, 2, 3, 128];
+
+        WordLyricsPresenter.TintPremultipliedGlow(pixels, Avalonia.Media.Color.Parse("#FF0000"));
+
+        Assert.Equal([0, 0, 128, 128], pixels);
+    }
+
+    [Fact]
+    public void GlowTint_TransparentStaysTransparent()
+    {
+        byte[] pixels = [5, 6, 7, 0];
+
+        WordLyricsPresenter.TintPremultipliedGlow(pixels, Avalonia.Media.Color.Parse("#0000FF"));
+
+        Assert.Equal([0, 0, 0, 0], pixels);
+    }
+
 }
