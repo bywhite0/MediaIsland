@@ -43,8 +43,11 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
     private readonly IMediaService _mediaService;
     private readonly IEffectiveMediaSource? _effectiveSource;
     private readonly SongPartService? _songParts;
-    // 媒体回调线程写、UI 渲染读；同一首歌总是同一实例，赋给渲染器时不会反复触发排版重建
-    private volatile Func<TimeSpan, LyricsOutlineStyle?>? _outlineResolver;
+    // 媒体回调线程写、渲染路径读：内置歌割り表要按生效媒体的曲名与时长判定，标签路径要按艺人把关
+    private volatile MediaInfo? _outlineMedia;
+    // 渲染路径每帧取一次、UI 线程赋给各行；服务按引用缓存，同一媒体与同一份歌词总是同一实例，
+    // 赋给渲染器时不会反复触发排版重建
+    private volatile Func<LyricsLine, Func<TimeSpan, LyricsOutlineStyle?>?>? _lineOutlines;
     /// <summary>
     /// 本机输出延迟的来源。为 null 时按零延迟处理——没有播放层的场景下
     /// 媒体时钟本身就对齐可听内容，不需要补偿。
@@ -514,7 +517,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             return;
         }
 
-        RefreshOutlineResolver(e.MediaInfo);
+        SetOutlineMedia(e.MediaInfo);
         if (e.MediaInfo == null)
         {
             ResetSkippedLyricsSearchState();
@@ -645,18 +648,23 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
         UpdateRenderCadence();
     }
 
-    // 时长常晚于曲名到达，且可能只随 Timeline 事件到来，所以任何媒体变化都要重算
-    private void RefreshOutlineResolver(MediaInfo? info)
+    // 时长常晚于曲名到达，且可能只随 Timeline 事件到来，所以任何媒体变化都要记下；
+    // 实际判定在渲染路径里按帧取，那里同时拿得到当前歌词
+    private void SetOutlineMedia(MediaInfo? info)
     {
-        _outlineResolver = _songParts is null ? null : _songParts.OutlineResolverFor(_songParts.Match(info));
+        _outlineMedia = info;
     }
+
+    // 和声行查到的是主唱，拿来上色会错，所以不画外环
+    private Func<TimeSpan, LyricsOutlineStyle?>? OutlineFor(LyricsLine? line) =>
+        line is null || line.IsBackground ? null : _lineOutlines?.Invoke(line);
 
     private async Task HandleMediaInfoAsync(MediaInfo? info)
     {
         try
         {
             // 加载与来源设置保存这两个入口不经过媒体事件，这里也要重算
-            RefreshOutlineResolver(info);
+            SetOutlineMedia(info);
             if (info == null)
             {
                 ResetSkippedLyricsSearchState();
@@ -814,6 +822,9 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             return;
         }
 
+        // 换歌、应用候选、外部来源、清理规则都会换掉歌词文档；在这里按帧取，不必逐个入口去重算
+        _lineOutlines = _songParts?.OutlineResolversFor(_outlineMedia, lyrics.Lines);
+
         position = LyricsPresentationPosition.Compose(
             _clock.GetCurrentPosition(),
             _pluginSettings?.Lyrics.GetGlobalOffset(lyrics.Source) ?? TimeSpan.Zero,
@@ -898,7 +909,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
                     {
                         visual.WordPresenter.Position = position;
                         // 解析函数可能在行已上屏后才到位（时长随时间线事件才到），逐帧补上；赋同一实例是空操作
-                        visual.WordPresenter.OutlineStyleResolver = visual.IsBackground ? null : _outlineResolver;
+                        visual.WordPresenter.OutlineStyleResolver = OutlineFor(visual.WordPresenter.Line);
                     }
                 }
             }
@@ -1560,7 +1571,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Opacity = opacity,
                 IsBackgroundLine = line.IsBackground,
-                OutlineStyleResolver = line.IsBackground ? null : _outlineResolver,
+                OutlineStyleResolver = OutlineFor(line),
                 IsRubyEnabled = ShouldShowLyricsKana(line, displayPart),
                 RenderTransform = new TranslateTransform()
             };
@@ -1633,8 +1644,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             visual.WordPresenter.TextAlignment = textAlignment;
             visual.WordPresenter.Opacity = opacity;
             visual.WordPresenter.IsBackgroundLine = line.IsBackground;
-            // 和声行查到的是主唱，拿来上色会错，所以不画外环
-            visual.WordPresenter.OutlineStyleResolver = line.IsBackground ? null : _outlineResolver;
+            visual.WordPresenter.OutlineStyleResolver = OutlineFor(line);
             visual.WordPresenter.IsRubyEnabled = ShouldShowLyricsKana(line, displayPart);
             ApplyWordLyricsAnimationSettings(visual.WordPresenter);
             AutomationProperties.SetName(visual.WordPresenter, displayText);
