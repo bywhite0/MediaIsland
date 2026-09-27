@@ -12,6 +12,7 @@ using MediaIsland.Controls;
 using MediaIsland.Helpers;
 using MediaIsland.Models;
 using MediaIsland.Services.Audio.Playback;
+using MediaIsland.Services.EasterEggs;
 using MediaIsland.Services.Lyrics;
 using MediaIsland.Services.Lyrics.Models;
 using MediaIsland.Services.Media;
@@ -41,6 +42,9 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
 
     private readonly IMediaService _mediaService;
     private readonly IEffectiveMediaSource? _effectiveSource;
+    private readonly SongPartService? _songParts;
+    // 媒体回调线程写、UI 渲染读；同一首歌总是同一实例，赋给渲染器时不会反复触发排版重建
+    private volatile Func<TimeSpan, LyricsOutlineStyle?>? _outlineResolver;
     /// <summary>
     /// 本机输出延迟的来源。为 null 时按零延迟处理——没有播放层的场景下
     /// 媒体时钟本身就对齐可听内容，不需要补偿。
@@ -88,7 +92,8 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
         LyricsSearchService lyricsSearchService,
         ILogger<LyricsComponent> logger,
         IEffectiveMediaSource? effectiveSource = null,
-        IAudioOutputLatency? outputLatency = null)
+        IAudioOutputLatency? outputLatency = null,
+        SongPartService? songParts = null)
     {
         InitializeComponent();
         _front = LyricsFrontLayer;
@@ -99,6 +104,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
         _logger = logger;
         _effectiveSource = effectiveSource;
         _outputLatency = outputLatency;
+        _songParts = songParts;
         _lyricsTimer = new DispatcherTimer
         {
             Interval = LineRenderInterval
@@ -508,6 +514,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             return;
         }
 
+        RefreshOutlineResolver(e.MediaInfo);
         if (e.MediaInfo == null)
         {
             ResetSkippedLyricsSearchState();
@@ -638,10 +645,18 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
         UpdateRenderCadence();
     }
 
+    // 时长常晚于曲名到达，且可能只随 Timeline 事件到来，所以任何媒体变化都要重算
+    private void RefreshOutlineResolver(MediaInfo? info)
+    {
+        _outlineResolver = _songParts is null ? null : _songParts.OutlineResolverFor(_songParts.Match(info));
+    }
+
     private async Task HandleMediaInfoAsync(MediaInfo? info)
     {
         try
         {
+            // 加载与来源设置保存这两个入口不经过媒体事件，这里也要重算
+            RefreshOutlineResolver(info);
             if (info == null)
             {
                 ResetSkippedLyricsSearchState();
@@ -882,6 +897,8 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
                     if (visual.WordPresenter != null)
                     {
                         visual.WordPresenter.Position = position;
+                        // 解析函数可能在行已上屏后才到位（时长随时间线事件才到），逐帧补上；赋同一实例是空操作
+                        visual.WordPresenter.OutlineStyleResolver = visual.IsBackground ? null : _outlineResolver;
                     }
                 }
             }
@@ -1543,6 +1560,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Opacity = opacity,
                 IsBackgroundLine = line.IsBackground,
+                OutlineStyleResolver = line.IsBackground ? null : _outlineResolver,
                 IsRubyEnabled = ShouldShowLyricsKana(line, displayPart),
                 RenderTransform = new TranslateTransform()
             };
@@ -1615,6 +1633,8 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             visual.WordPresenter.TextAlignment = textAlignment;
             visual.WordPresenter.Opacity = opacity;
             visual.WordPresenter.IsBackgroundLine = line.IsBackground;
+            // 和声行查到的是主唱，拿来上色会错，所以不画外环
+            visual.WordPresenter.OutlineStyleResolver = line.IsBackground ? null : _outlineResolver;
             visual.WordPresenter.IsRubyEnabled = ShouldShowLyricsKana(line, displayPart);
             ApplyWordLyricsAnimationSettings(visual.WordPresenter);
             AutomationProperties.SetName(visual.WordPresenter, displayText);
