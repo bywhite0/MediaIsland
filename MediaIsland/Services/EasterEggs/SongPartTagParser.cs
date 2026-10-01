@@ -28,7 +28,7 @@ public sealed class SongPartTagMap
 
 /// <summary>
 /// 从歌词译文里的【】演唱者标签推出「谁在唱」（AMLL TTML 的莲之空歌词带这种标签）。
-/// 标签从出现处生效直到下一个标签，可跨行；行中标签由 <see cref="SongPartTagAligner"/> 对到原文的词。
+/// 标签从出现处生效直到下一个标签，可跨行；和声行的标签只作用于本行。行中标签由 <see cref="SongPartTagAligner"/> 对到原文的词。
 /// 纯函数，不抛异常。规则见设计 §4。
 /// </summary>
 public static class SongPartTagParser
@@ -55,19 +55,21 @@ public static class SongPartTagParser
 
         foreach (var line in lines)
         {
-            // 和声行是并行声部，其标签不改变主行的延续状态
-            if (line.IsBackground || line.Words.Count == 0)
+            if (line.Words.Count == 0)
             {
                 continue;
             }
 
+            // 和声行是并行声部：只认本行自己的标签，既不沿用也不改变主行的延续状态，
+            // 因此也不会流到别的和声行
+            var inherited = line.IsBackground ? null : carried;
             var translation = line.Translation ?? string.Empty;
             var matches = TagPattern.Matches(translation);
             if (matches.Count == 0)
             {
-                if (carried is not null)
+                if (inherited is not null)
                 {
-                    pending.Add((line, [(line.Words[0].StartTime, carried)]));
+                    pending.Add((line, [(line.Words[0].StartTime, inherited)]));
                 }
 
                 continue;
@@ -76,7 +78,7 @@ public static class SongPartTagParser
             var pieces = new List<(int Offset, Tag Tag)>();
             if (!string.IsNullOrWhiteSpace(translation[..matches[0].Index]))
             {
-                pieces.Add((0, carried ?? Tag.None));
+                pieces.Add((0, inherited ?? Tag.None));
             }
 
             var removed = 0;
@@ -107,7 +109,10 @@ public static class SongPartTagParser
             }
 
             pending.Add((line, runs));
-            carried = pieces[^1].Tag;
+            if (!line.IsBackground)
+            {
+                carried = pieces[^1].Tag;
+            }
         }
 
         if (!anyValid)

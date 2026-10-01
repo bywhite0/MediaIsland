@@ -655,9 +655,9 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
         _outlineMedia = info;
     }
 
-    // 和声行查到的是主唱，拿来上色会错，所以不画外环
+    // 和声行是否描边由服务按来源决定：内置表不画，译文标签只取和声行自己的
     private Func<TimeSpan, LyricsOutlineStyle?>? OutlineFor(LyricsLine? line) =>
-        line is null || line.IsBackground ? null : _lineOutlines?.Invoke(line);
+        line is null ? null : _lineOutlines?.Invoke(line);
 
     private async Task HandleMediaInfoAsync(MediaInfo? info)
     {

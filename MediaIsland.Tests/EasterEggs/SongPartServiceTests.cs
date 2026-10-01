@@ -204,12 +204,14 @@ public class SongPartServiceTests
         var duo = TaggedLine(20, "さし", "【Mu/Nu】y");
         var carried = TaggedLine(30, "たち", null);
         var background = TaggedLine(32, "なに", "【Nu】z", background: true);
+        var untaggedBackground = TaggedLine(35, "はひ", "w", background: true);
 
-        var resolvers = service.OutlineResolversFor(OtherSong(), [before, solo, duo, carried, background]);
+        var resolvers = service.OutlineResolversFor(OtherSong(), [before, solo, duo, carried, background, untaggedBackground]);
 
         Assert.NotNull(resolvers);
         Assert.Null(resolvers(before));
-        Assert.Null(resolvers(background));
+        Assert.Equal([Green], resolvers(background)?.Invoke(S(32))?.Colors);
+        Assert.Null(resolvers(untaggedBackground));
         var soloStyle = resolvers(solo)?.Invoke(S(10));
         Assert.NotNull(soloStyle);
         Assert.Equal([Red], soloStyle.Colors);
@@ -254,6 +256,20 @@ public class SongPartServiceTests
 
         Assert.NotNull(resolvers);
         Assert.Same(service.OutlineResolverFor(service.Match(media)), resolvers(line));
+    }
+
+    [Fact]
+    public void Outlines_BuiltInTable_LeavesBackgroundLinesUncolored()
+    {
+        // 内置表按时间查到的是主唱，拿来给和声行上色会错；和声行自带的标签也不越过内置表
+        var service = new SongPartService(() => TaggedJson, null);
+        var media = Media("Song Title", "Group X", TimeSpan.FromMinutes(4));
+        var background = TaggedLine(12, "かき", "【Nu】x", background: true);
+
+        var resolvers = service.OutlineResolversFor(media, [TaggedLine(10, "あい", null), background]);
+
+        Assert.NotNull(resolvers);
+        Assert.Null(resolvers(background));
     }
 
     [Fact]

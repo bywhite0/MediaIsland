@@ -47,7 +47,7 @@ public class AmllTtmlDbSingerTagChecks(ITestOutputHelper output)
                 new LyricsMetadata(null, string.Join(" / ", artists), null, null));
             var document = await parser.ParseAsync(payload, CancellationToken.None);
             var tagged = document.Lines
-                .Where(line => !line.IsBackground && line.Words.Count > 0 && line.Translation is { } t && Tag.IsMatch(t))
+                .Where(line => line.Words.Count > 0 && line.Translation is { } t && Tag.IsMatch(t))
                 .ToList();
             if (tagged.Count == 0)
             {
@@ -72,7 +72,7 @@ public class AmllTtmlDbSingerTagChecks(ITestOutputHelper output)
                 }
                 else if (segments.Count > 1)
                 {
-                    output.WriteLine($"{Render(line, segments)} ｜ {line.Translation}");
+                    output.WriteLine($"{(line.IsBackground ? "（和声）" : string.Empty)}{Render(line, segments)} ｜ {line.Translation}");
                 }
             }
         }

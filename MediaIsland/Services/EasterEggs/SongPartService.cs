@@ -101,7 +101,7 @@ public sealed class SongPartService
     }
 
     /// <summary>
-    /// 按行给出描边解析函数：内置歌割り表优先（整首同一个解析函数），否则取歌词译文里的【】演唱者标签。
+    /// 按行给出描边解析函数：内置歌割り表优先（整首同一个解析函数，和声行除外），否则取歌词译文里的【】演唱者标签。
     /// 组件每帧调用：按两个参数的引用缓存，同一媒体与同一份歌词只算一次；标签按歌词引用只解析一次，
     /// 时间线事件带来新的媒体实例时不会重扫全曲。
     /// </summary>
@@ -132,7 +132,8 @@ public sealed class SongPartService
         var table = OutlineResolverFor(Match(info));
         if (table is not null)
         {
-            return _ => table;
+            // 内置表按时间查到的是主唱，拿来给和声行上色会错
+            return line => line.IsBackground ? null : table;
         }
 
         if (lines is null || lines.Count == 0 || !SongPartMatcher.IsGroupArtist(info?.Artist, Catalog))

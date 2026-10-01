@@ -134,15 +134,76 @@ public class SongPartTagParserTests
     }
 
     [Fact]
-    public void BackgroundLines_AreIgnored_AndDoNotBreakTheCarry()
+    public void BackgroundLineTag_ColorsThatLine_AndDoesNotBreakTheCarry()
     {
         var background = Line(3, "かき", "【Nu】y", background: true);
         var after = Line(10, "さし", null);
 
         var map = Parse(Line(0, "あい", "【Mu】x"), background, after);
 
-        Assert.Empty(map.SegmentsFor(background));
+        var segment = Assert.Single(map.SegmentsFor(background));
+        Assert.Equal(S(3), segment.Start);
+        Assert.Same(Nu, Assert.Single(segment.Singers));
         Assert.Same(Mu, Assert.Single(Assert.Single(map.SegmentsFor(after)).Singers));
+    }
+
+    [Fact]
+    public void UntaggedBackgroundLine_TakesNeitherTheCarryNorAnotherBackgroundTag()
+    {
+        var tagged = Line(3, "かき", "【Nu】y", background: true);
+        var untagged = Line(6, "さし", "z", background: true);
+
+        var map = Parse(Line(0, "あい", "【Mu】x"), tagged, untagged);
+
+        Assert.Empty(map.SegmentsFor(untagged));
+    }
+
+    [Fact]
+    public void BackgroundTextBeforeItsFirstTag_IsNotColored_AndMidLineTagSwitches()
+    {
+        var background = Line(10, "あいう漢字", "xx【Nu】yy", background: true);
+
+        var map = Parse(Line(0, "かき", "【Mu】"), background);
+
+        var segments = map.SegmentsFor(background);
+        Assert.Equal(2, segments.Count);
+        Assert.Equal(S(10), segments[0].Start);
+        Assert.Empty(segments[0].Singers);
+        Assert.Equal(S(13), segments[1].Start);
+        Assert.Same(Nu, Assert.Single(segments[1].Singers));
+    }
+
+    [Fact]
+    public void TagsOnlyOnBackgroundLines_StillProduceAMap()
+    {
+        var background = Line(3, "かき", "【Nu】y", background: true);
+
+        var map = Parse(Line(0, "あい", null), background);
+
+        Assert.Same(Nu, Assert.Single(Assert.Single(map.SegmentsFor(background)).Singers));
+    }
+
+    [Fact]
+    public void UnresolvedBackgroundTag_IsReported_AndLeavesTheCarry()
+    {
+        var background = Line(3, "かき", "【Zeta】y", background: true);
+        var after = Line(10, "さし", null);
+
+        var map = Parse(Line(0, "あい", "【Mu】x"), background, after);
+
+        Assert.Empty(Assert.Single(map.SegmentsFor(background)).Singers);
+        Assert.Same(Mu, Assert.Single(Assert.Single(map.SegmentsFor(after)).Singers));
+        Assert.Equal(["Zeta"], map.UnresolvedTags);
+    }
+
+    [Fact]
+    public void Chorus_IncludesMembersNamedOnlyOnBackgroundLines()
+    {
+        var chorus = Line(10, "さし", "【合】z");
+
+        var map = Parse(Line(0, "あい", "【Rho】x"), Line(3, "かき", "【Mu】y", background: true), chorus);
+
+        Assert.Equal([Mu, Rho], Assert.Single(map.SegmentsFor(chorus)).Singers);
     }
 
     [Fact]
