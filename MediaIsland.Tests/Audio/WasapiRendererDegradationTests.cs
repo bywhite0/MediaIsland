@@ -13,7 +13,7 @@ namespace MediaIsland.Tests.Audio;
 /// <see cref="AudioCaptureNativeDegradationTests"/> 共用同一个串行 collection。
 ///
 /// 注意：这些测试不触发真实播放（需要真机音频设备），只覆盖降级判定、生命周期安全性
-/// 与送帧的帧数换算。真实出声由 AGENTS.md 的手工清单验证。
+/// 与送帧的帧数换算。真实出声只能在真机上验证。
 /// </summary>
 [Collection(nameof(AudioNativeCollection))]
 public class WasapiRendererDegradationTests : IDisposable

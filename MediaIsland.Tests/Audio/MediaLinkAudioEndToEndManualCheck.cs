@@ -23,7 +23,7 @@ namespace MediaIsland.Tests.Audio;
 /// 也串进来，覆盖「客户端订阅 audio + play_start 后真的收到能解码的帧」这一完整承诺。
 ///
 /// 默认跳过——需真实音频设备且正在放音。设 MEDIAISLAND_REAL_AUDIO=1 后启用，
-/// 步骤见 AGENTS.md 的 "MediaLink Audio Capture Check"。
+/// 运行期间后台须一直循环播放 440 Hz、振幅约 16384 的正弦。
 /// </summary>
 [Collection(nameof(AudioNativeCollection))]
 public class MediaLinkAudioEndToEndManualCheck(ITestOutputHelper output)

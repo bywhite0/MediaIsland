@@ -9,7 +9,7 @@ using Xunit.Abstractions;
 namespace MediaIsland.Tests.RealDevice;
 
 /// <summary>
-/// 播放态下帧入口的实时性。覆盖 AGENTS.md 条 7 与条 8 里可自动化的那一半：
+/// 播放态下帧入口的实时性。覆盖播放与中继共存两条判据里可自动化的那一半：
 /// 播放与转发共存时互不干扰。
 ///
 /// 为什么不搭三节点：那两条的实质已被第 4 期单测锁死——转发的字节相等由

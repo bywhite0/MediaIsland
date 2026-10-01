@@ -9,8 +9,8 @@ using Xunit.Abstractions;
 namespace MediaIsland.Tests.RealDevice;
 
 /// <summary>
-/// 漂移与欠载处置的真机判据。覆盖 AGENTS.md 的条 5（长时漂移）与
-/// 条 6a（连续欠载只硬重置一次）。
+/// 漂移与欠载处置的真机判据。覆盖长时漂移（条 5）与
+/// 连续欠载只硬重置一次（条 6a）。
 ///
 /// 这两条是统计 FFI 存在的主要理由：前者此前只能等到破音，后者在外部完全不可观测——
 /// 一次硬重置与几次连续欠载，在采回的 PCM 上长得一样。
@@ -19,7 +19,7 @@ namespace MediaIsland.Tests.RealDevice;
 /// None，故 48k 端点上不建重采样器，而重采样比正是漂移调节的唯一载体——
 /// 没有载体就没有调节。所以在 48k 端点上，本文件第一条测的是「注入速率与设备时钟的
 /// 自然匹配度」，不是控制律；控制律的符号只能在非 48k 端点上验证，
-/// 那一项归入 AGENTS.md 的换端点重跑。测试会把这一点打印出来，避免读者误判。
+/// 那一项归入换到非 48k 端点后的重跑。测试会把这一点打印出来，避免读者误判。
 /// </summary>
 [Collection(nameof(RealDeviceCollection))]
 [Trait("RealDevice", "Slow")]

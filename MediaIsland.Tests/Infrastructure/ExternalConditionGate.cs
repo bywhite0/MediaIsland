@@ -32,6 +32,6 @@ internal static class ExternalConditionGate
             return null;
         }
 
-        return $"需{condition}。设 {variable}={EnabledValue} 后重跑，步骤见 AGENTS.md";
+        return $"需{condition}。设 {variable}={EnabledValue} 后重跑";
     }
 }
