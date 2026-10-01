@@ -417,6 +417,8 @@ public partial class LyricsSettingsPage : MediaIslandSettingsPage
 
     private void RefreshLyricsCandidatesOnClick(object? sender, RoutedEventArgs e)
     {
+        // 按钮在标题行，搜索状态与候选在正文里；折叠时正文不在可视树上，点了看不到任何变化。
+        LyricsCandidatesRow.IsExpanded = true;
         _ = RefreshLyricsCandidatesAsync(_mediaService.CurrentMediaInfo);
     }
 

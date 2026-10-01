@@ -163,7 +163,8 @@
                     </StackPanel>
                 </controls:FASettingsExpander.Footer>
             </controls:FASettingsExpander>
-            <controls:FASettingsExpander IconSource="{ci:LucideIconSource &#xE1D0;}"
+            <controls:FASettingsExpander x:Name="LyricsCandidatesRow"
+                                         IconSource="{ci:LucideIconSource &#xE1D0;}"
                                          Header="歌词候选"
                                          Description="各已启用来源对当前曲目的搜索结果，按得分从高到低排列。展开后点「应用」或双击一行即可应用到组件。">
                 <controls:FASettingsExpander.Footer>
