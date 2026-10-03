@@ -115,11 +115,13 @@ public sealed class MediaService(
         await _refreshLock.WaitAsync(cancellationToken);
         try
         {
+            var previous = CurrentMediaInfo;
+            var effectiveChangeKind = GetEffectiveChangeKind(previous, snapshot, changeKind);
             CurrentMediaInfo = snapshot == null
                 ? null
-                : await CreateMediaInfoAsync(snapshot, CurrentMediaInfo, changeKind, cancellationToken);
+                : await CreateMediaInfoAsync(snapshot, previous, effectiveChangeKind, cancellationToken);
 
-            RaiseMediaInfoChanged(new MediaInfoChangedEventArgs(CurrentMediaInfo, changeKind));
+            RaiseMediaInfoChanged(new MediaInfoChangedEventArgs(CurrentMediaInfo, effectiveChangeKind));
         }
         catch (OperationCanceledException)
         {
@@ -133,6 +135,27 @@ public sealed class MediaService(
         {
             _refreshLock.Release();
         }
+    }
+
+    private static MediaInfoChangeKind GetEffectiveChangeKind(
+        MediaInfo? previous,
+        MediaSessionSnapshot? snapshot,
+        MediaInfoChangeKind changeKind)
+    {
+        if (snapshot == null || changeKind is MediaInfoChangeKind.CurrentSession or MediaInfoChangeKind.MediaProperties)
+        {
+            return changeKind;
+        }
+
+        // Some SMTC sources lose MediaPropertiesChanged during a track switch. If the
+        // next playback/timeline snapshot carries a different identity, consumers must
+        // run their media-property refresh path as well.
+        if (previous == null || !IsSameMediaIdentity(previous, snapshot))
+        {
+            return MediaInfoChangeKind.MediaProperties;
+        }
+
+        return changeKind;
     }
 
     private static async Task<MediaInfo> CreateMediaInfoAsync(

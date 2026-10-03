@@ -7,6 +7,7 @@
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Media.Control;
 
@@ -136,6 +137,11 @@ namespace WindowsMediaController
 
         private void CurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args = null)
         {
+            foreach (var session in new List<MediaSession>(_CurrentMediaSessions.Values))
+            {
+                session.CancelPendingMediaPropertyRead();
+            }
+
             MediaSession currentMediaSession = GetFocusedSession(sender);
 
             try
@@ -305,6 +311,8 @@ namespace WindowsMediaController
 
             internal MediaManager MediaManagerInstance;
 
+            private CancellationTokenSource _mediaPropertiesReadCts;
+
             internal MediaSession(GlobalSystemMediaTransportControlsSession controlSession, MediaManager mediaMangerInstance)
             {
                 MediaManagerInstance = mediaMangerInstance;
@@ -354,9 +362,15 @@ namespace WindowsMediaController
 
             internal async void OnSongChangeAsync(GlobalSystemMediaTransportControlsSession controlSession, MediaPropertiesChangedEventArgs args = null)
             {
+                var readCts = BeginMediaPropertiesRead();
+
                 try
                 {
-                    var mediaProperties = await controlSession.TryGetMediaPropertiesAsync();
+                    var mediaProperties = await GetMediaPropertiesWithRetryAsync(controlSession, readCts.Token);
+                    if (!IsCurrentMediaPropertiesRead(readCts))
+                    {
+                        return;
+                    }
 
                     try
                     {
@@ -376,6 +390,10 @@ namespace WindowsMediaController
                         MediaManagerInstance.Logger?.LogError(exception, "[媒体:SMTC] {MediaId} 的 OnAnyMediaPropertyChanged 回调出错", Id);
                     }
                 }
+                catch (OperationCanceledException) when (readCts.IsCancellationRequested)
+                {
+                    // A newer property notification, focus change, or session close superseded this read.
+                }
                 catch (Exception exception)
                 {
                     // Silence "The RPC server is unavailable. (0x800706BA)" and "The device is not ready. (0x80070015)"
@@ -388,6 +406,59 @@ namespace WindowsMediaController
                         MediaManagerInstance.Logger?.LogError(exception, "[媒体:SMTC] 获取 {MediaId} 的 MediaProperties 出错", Id);
                     }
                 }
+            }
+
+            private CancellationTokenSource BeginMediaPropertiesRead()
+            {
+                var cts = new CancellationTokenSource();
+                var previous = Interlocked.Exchange(ref _mediaPropertiesReadCts, cts);
+                previous?.Cancel();
+                return cts;
+            }
+
+            private bool IsCurrentMediaPropertiesRead(CancellationTokenSource cts)
+            {
+                return ReferenceEquals(Volatile.Read(ref _mediaPropertiesReadCts), cts);
+            }
+
+            internal void CancelPendingMediaPropertyRead()
+            {
+                Interlocked.Exchange(ref _mediaPropertiesReadCts, null)?.Cancel();
+            }
+
+            private async Task<GlobalSystemMediaTransportControlsSessionMediaProperties> GetMediaPropertiesWithRetryAsync(
+                GlobalSystemMediaTransportControlsSession controlSession,
+                CancellationToken cancellationToken)
+            {
+                const int maxAttempts = 3;
+                Exception lastException = null;
+
+                for (var attempt = 1; attempt <= maxAttempts; attempt++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    try
+                    {
+                        var mediaProperties = await controlSession.TryGetMediaPropertiesAsync();
+                        if (mediaProperties != null)
+                        {
+                            return mediaProperties;
+                        }
+
+                        lastException = new InvalidOperationException("SMTC returned no media properties.");
+                    }
+                    catch (Exception exception) when (IsIgnorableMediaPropertiesException(exception))
+                    {
+                        lastException = exception;
+                    }
+
+                    if (attempt < maxAttempts)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellationToken);
+                    }
+                }
+
+                throw lastException ?? new InvalidOperationException("SMTC media properties could not be read.");
             }
 
             private static bool IsIgnorableMediaPropertiesException(Exception exception)
@@ -429,6 +500,7 @@ namespace WindowsMediaController
             {
                 if (MediaManagerInstance.RemoveSource(this))
                 {
+                    CancelPendingMediaPropertyRead();
                     OnPlaybackStateChanged = null;
                     OnMediaPropertyChanged = null;
                     OnSessionClosed = null;

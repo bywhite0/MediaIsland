@@ -9,6 +9,8 @@ public sealed class WindowsSmtcMediaSessionProvider(
     ILogger<WindowsSmtcMediaSessionProvider> logger) : IMediaSessionProvider
 {
     private readonly MediaManager _mediaManager = new();
+    private CancellationTokenSource? _lifetimeCts;
+    private CancellationTokenSource? _focusCts;
 
     public event EventHandler<MediaSessionSnapshotEventArgs>? FocusedSessionChanged;
 
@@ -38,26 +40,58 @@ public sealed class WindowsSmtcMediaSessionProvider(
         _mediaManager.OnAnyTimelinePropertyChanged += OnAnyTimelinePropertyChanged;
 
         cancellationToken.ThrowIfCancellationRequested();
-        await _mediaManager.StartAsync();
-        CurrentSnapshot = await GetCurrentSnapshotAsync(cancellationToken);
+        _lifetimeCts = new CancellationTokenSource();
+        _focusCts = new CancellationTokenSource();
+        try
+        {
+            await _mediaManager.StartAsync();
+            CurrentSnapshot = await GetCurrentSnapshotAsync(cancellationToken);
+        }
+        catch
+        {
+            _lifetimeCts.Cancel();
+            _lifetimeCts.Dispose();
+            _lifetimeCts = null;
+            _focusCts.Cancel();
+            _focusCts.Dispose();
+            _focusCts = null;
+            UnsubscribeFromMediaManager();
+            if (_mediaManager.IsStarted)
+            {
+                _mediaManager.Dispose();
+            }
+
+            throw;
+        }
     }
 
     public Task StopAsync(CancellationToken cancellationToken = default)
     {
-        if (!_mediaManager.IsStarted)
+        _lifetimeCts?.Cancel();
+        _lifetimeCts?.Dispose();
+        _lifetimeCts = null;
+        _focusCts?.Cancel();
+        _focusCts?.Dispose();
+        _focusCts = null;
+
+        UnsubscribeFromMediaManager();
+        if (_mediaManager.IsStarted)
         {
-            return Task.CompletedTask;
+            _mediaManager.Dispose();
         }
 
+        CurrentSnapshot = null;
+        return Task.CompletedTask;
+    }
+
+    private void UnsubscribeFromMediaManager()
+    {
         _mediaManager.OnAnySessionOpened -= OnAnySessionOpened;
         _mediaManager.OnAnySessionClosed -= OnAnySessionClosed;
         _mediaManager.OnFocusedSessionChanged -= OnFocusedSessionChanged;
         _mediaManager.OnAnyPlaybackStateChanged -= OnAnyPlaybackStateChanged;
         _mediaManager.OnAnyMediaPropertyChanged -= OnAnyMediaPropertyChanged;
         _mediaManager.OnAnyTimelinePropertyChanged -= OnAnyTimelinePropertyChanged;
-        _mediaManager.Dispose();
-        CurrentSnapshot = null;
-        return Task.CompletedTask;
     }
 
     public async Task<MediaSessionSnapshot?> GetCurrentSnapshotAsync(CancellationToken cancellationToken = default)
@@ -104,8 +138,22 @@ public sealed class WindowsSmtcMediaSessionProvider(
             }
 
             var snapshot = await BuildSnapshotAsync(session, CancellationToken.None);
+            if (snapshot == null)
+            {
+                ClearUnavailableSnapshot(session, FocusedSessionChanged);
+                return;
+            }
+
+            if (!IsFocusedSession(session))
+            {
+                return;
+            }
+
             CurrentSnapshot = snapshot;
             Raise(FocusedSessionChanged, snapshot);
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception ex)
         {
@@ -123,15 +171,77 @@ public sealed class WindowsSmtcMediaSessionProvider(
     {
         try
         {
+            if (_lifetimeCts == null)
+            {
+                return;
+            }
+
+            ReplaceFocusCancellation();
             logger.LogDebug("[媒体:SMTC] SMTC 焦点会话已切换：{SessionId}", session?.Id);
+            if (session == null)
+            {
+                CurrentSnapshot = null;
+                Raise(FocusedSessionChanged, null);
+                return;
+            }
+
+            if (_mediaManager.IsStarted && !IsFocusedSession(session))
+            {
+                return;
+            }
+
+            if (_mediaManager.IsStarted && CurrentSnapshot != null &&
+                !string.Equals(CurrentSnapshot.SourceApp, session.Id, StringComparison.Ordinal))
+            {
+                // A failed read for a new focused session must not leave the previous song visible.
+                CurrentSnapshot = null;
+                Raise(FocusedSessionChanged, null);
+            }
+
             var snapshot = await BuildSnapshotAsync(session, CancellationToken.None);
+            if (snapshot == null)
+            {
+                ClearUnavailableSnapshot(session, FocusedSessionChanged);
+                return;
+            }
+
+            if (!IsFocusedSession(session))
+            {
+                return;
+            }
+
             CurrentSnapshot = snapshot;
             Raise(FocusedSessionChanged, snapshot);
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "[媒体:SMTC] 处理 SMTC 焦点会话改变事件失败：{SessionId}", session?.Id);
         }
+    }
+
+    private void ReplaceFocusCancellation()
+    {
+        var replacement = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _focusCts, replacement);
+        previous?.Cancel();
+    }
+
+    private void ClearUnavailableSnapshot(
+        MediaManager.MediaSession session,
+        EventHandler<MediaSessionSnapshotEventArgs>? handlers)
+    {
+        if (!IsFocusedSession(session) || CurrentSnapshot == null)
+        {
+            return;
+        }
+
+        // A failed read is different from a missing session, but keeping the old
+        // snapshot would leave the previous song and lyrics visible indefinitely.
+        CurrentSnapshot = null;
+        Raise(handlers, null);
     }
 
     private async void OnAnyPlaybackStateChanged(
@@ -145,9 +255,23 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None);
+            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None, playbackInfo: playbackInfo);
+            if (snapshot == null)
+            {
+                ClearUnavailableSnapshot(session, PlaybackChanged);
+                return;
+            }
+
+            if (!IsFocusedSession(session))
+            {
+                return;
+            }
+
             CurrentSnapshot = snapshot;
             Raise(PlaybackChanged, snapshot);
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception ex)
         {
@@ -166,9 +290,23 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None);
+            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None, mediaProperties);
+            if (snapshot == null)
+            {
+                ClearUnavailableSnapshot(session, MediaPropertiesChanged);
+                return;
+            }
+
+            if (!IsFocusedSession(session))
+            {
+                return;
+            }
+
             CurrentSnapshot = snapshot;
             Raise(MediaPropertiesChanged, snapshot);
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception ex)
         {
@@ -187,9 +325,23 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None);
+            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None, timelineProperties: timelineProperties);
+            if (snapshot == null)
+            {
+                ClearUnavailableSnapshot(session, TimelineChanged);
+                return;
+            }
+
+            if (!IsFocusedSession(session))
+            {
+                return;
+            }
+
             CurrentSnapshot = snapshot;
             Raise(TimelineChanged, snapshot);
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception ex)
         {
@@ -218,7 +370,10 @@ public sealed class WindowsSmtcMediaSessionProvider(
 
     private async Task<MediaSessionSnapshot?> BuildSnapshotAsync(
         MediaManager.MediaSession? session,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        GlobalSystemMediaTransportControlsSessionMediaProperties? mediaProperties = null,
+        GlobalSystemMediaTransportControlsSessionTimelineProperties? timelineProperties = null,
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo? playbackInfo = null)
     {
         if (session?.ControlSession == null)
         {
@@ -227,12 +382,17 @@ public sealed class WindowsSmtcMediaSessionProvider(
 
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _lifetimeCts?.Token ?? CancellationToken.None,
+                _focusCts?.Token ?? CancellationToken.None);
+            var readCancellationToken = linkedCts.Token;
+            readCancellationToken.ThrowIfCancellationRequested();
             var controlSession = session.ControlSession;
             var sourceApp = controlSession.SourceAppUserModelId;
-            var mediaProperties = await TryGetMediaPropertiesAsync(controlSession, sourceApp);
-            var timelineProperties = controlSession.GetTimelineProperties();
-            var playbackInfo = controlSession.GetPlaybackInfo();
+            mediaProperties ??= await TryGetMediaPropertiesAsync(controlSession, sourceApp, readCancellationToken);
+            var resolvedTimelineProperties = timelineProperties ?? controlSession.GetTimelineProperties();
+            var resolvedPlaybackInfo = playbackInfo ?? controlSession.GetPlaybackInfo();
             var thumbnailReference = mediaProperties?.Thumbnail;
             MediaThumbnail? thumbnail = thumbnailReference == null
                 ? null
@@ -252,11 +412,11 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 mediaProperties?.Title,
                 mediaProperties?.Artist,
                 mediaProperties?.AlbumTitle,
-                timelineProperties.Position,
-                timelineProperties.EndTime,
+                resolvedTimelineProperties.Position,
+                resolvedTimelineProperties.EndTime,
                 new MediaPlaybackInfo(
-                    MapPlaybackState(playbackInfo.PlaybackStatus),
-                    playbackInfo.PlaybackRate),
+                    MapPlaybackState(resolvedPlaybackInfo.PlaybackStatus),
+                    resolvedPlaybackInfo.PlaybackRate),
                 thumbnail);
         }
         catch (OperationCanceledException)
@@ -270,20 +430,40 @@ public sealed class WindowsSmtcMediaSessionProvider(
         }
     }
 
-    private async Task<GlobalSystemMediaTransportControlsSessionMediaProperties?> TryGetMediaPropertiesAsync(
+    private async Task<GlobalSystemMediaTransportControlsSessionMediaProperties> TryGetMediaPropertiesAsync(
         GlobalSystemMediaTransportControlsSession controlSession,
-        string sourceApp)
+        string sourceApp,
+        CancellationToken cancellationToken)
     {
-        try
+        const int maxAttempts = 3;
+        Exception? lastException = null;
+
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            return await controlSession.TryGetMediaPropertiesAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var mediaProperties = await controlSession.TryGetMediaPropertiesAsync();
+                if (mediaProperties != null)
+                {
+                    return mediaProperties;
+                }
+
+                lastException = new InvalidOperationException("SMTC returned no media properties.");
+            }
+            catch (Exception ex) when (IsIgnorableMediaPropertiesException(ex))
+            {
+                lastException = ex;
+            }
+
+            if (attempt < maxAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellationToken);
+            }
         }
-        catch (Exception ex) when (IsIgnorableMediaPropertiesException(ex))
-        {
-            // Real SMTC quirk from some apps: RPC unavailable / device not ready.
-            logger.LogWarning(ex, "[媒体:SMTC] 忽略 SMTC 媒体属性读取错误：{SourceApp}", sourceApp);
-            return null;
-        }
+
+        logger.LogWarning(lastException, "[媒体:SMTC] 重试后仍无法读取媒体属性：{SourceApp}", sourceApp);
+        throw lastException ?? new InvalidOperationException("SMTC media properties could not be read.");
     }
 
     private static bool IsIgnorableMediaPropertiesException(Exception exception)
