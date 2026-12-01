@@ -3,9 +3,13 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.Loader;
 using ClassIsland.Core.Abstractions;
+using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Attributes;
 using ClassIsland.Core.Extensions.Registry;
+using ClassIsland.Core.Controls.Ruleset;
+using ClassIsland.Core.Models.Ruleset;
 using ClassIsland.Shared.Helpers;
+using ClassIsland.Shared;
 using MediaIsland.Components;
 using MediaIsland.Models;
 using MediaIsland.Services;
@@ -73,6 +77,37 @@ namespace MediaIsland
                 provider.GetRequiredService<ISPlayerNextLyricsClient>(),
                 provider.GetRequiredService<ILyricsStore>()));
             services.AddHostedService(provider => provider.GetRequiredService<MediaService>());
+            services.AddSingleton<MediaRuleService>();
+            services.AddHostedService(provider => provider.GetRequiredService<MediaRuleService>());
+
+            // 注册媒体规则。宿主判定时调用处理器，宿主容器已就绪，服务因此惰性取一次。
+            MediaRuleService? ruleServiceCache = null;
+            MediaRuleService? Rules() => ruleServiceCache ??= IAppHost.Host?.Services.GetService<MediaRuleService>();
+
+            services.AddRule("mediaisland.media.sessionAvailable", "媒体会话可用", "\uEBC9",
+                settings => Rules()?.IsMediaSessionAvailable(settings) ?? false);
+            services.AddRule("mediaisland.media.playing", "媒体正在播放", "\uEDB8",
+                settings => Rules()?.IsMediaPlaying(settings) ?? false);
+            services.AddRule("mediaisland.media.paused", "媒体已暂停", "\uEC90",
+                settings => Rules()?.IsMediaPaused(settings) ?? false);
+            services.AddRule("mediaisland.media.stopped", "媒体已停止", "\uF086",
+                settings => Rules()?.IsMediaStopped(settings) ?? false);
+            services.AddRule<StringMatchingSettings, RulesetStringMatchingSettingsControl>(
+                "mediaisland.media.sourceApp", "媒体源是", "\uE066",
+                settings => settings is StringMatchingSettings text && Rules() is { } rules
+                    ? rules.MatchesSourceApp(text.Text, text.UseRegex)
+                    : false);
+            services.AddRule<StringMatchingSettings, RulesetStringMatchingSettingsControl>(
+                "mediaisland.media.title", "曲目名是", "\uEBC7",
+                settings => settings is StringMatchingSettings text && Rules() is { } rules
+                    ? rules.MatchesTitle(text.Text, text.UseRegex)
+                    : false);
+            services.AddRule<StringMatchingSettings, RulesetStringMatchingSettingsControl>(
+                "mediaisland.media.artist", "歌手是", "\uECE4",
+                settings => settings is StringMatchingSettings text && Rules() is { } rules
+                    ? rules.MatchesArtist(text.Text, text.UseRegex)
+                    : false);
+
             services.AddMediaLink(
                 () => (Instance ?? throw new InvalidOperationException("MediaIsland 插件尚未初始化。")).Settings);
             services.AddComponent<NowPlayingComponent, NowPlayingComponentSettings>();
