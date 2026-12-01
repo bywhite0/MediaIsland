@@ -149,8 +149,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            CurrentSnapshot = snapshot;
-            Raise(FocusedSessionChanged, snapshot);
+            Publish(FocusedSessionChanged, snapshot);
         }
         catch (OperationCanceledException)
         {
@@ -210,8 +209,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            CurrentSnapshot = snapshot;
-            Raise(FocusedSessionChanged, snapshot);
+            Publish(FocusedSessionChanged, snapshot);
         }
         catch (OperationCanceledException)
         {
@@ -241,6 +239,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
         // A failed read is different from a missing session, but keeping the old
         // snapshot would leave the previous song and lyrics visible indefinitely.
         CurrentSnapshot = null;
+        _lastGoodSnapshot = null;
         Raise(handlers, null);
     }
 
@@ -267,8 +266,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            CurrentSnapshot = snapshot;
-            Raise(PlaybackChanged, snapshot);
+            Publish(PlaybackChanged, snapshot);
         }
         catch (OperationCanceledException)
         {
@@ -302,8 +300,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            CurrentSnapshot = snapshot;
-            Raise(MediaPropertiesChanged, snapshot);
+            Publish(MediaPropertiesChanged, snapshot);
         }
         catch (OperationCanceledException)
         {
@@ -337,8 +334,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            CurrentSnapshot = snapshot;
-            Raise(TimelineChanged, snapshot);
+            Publish(TimelineChanged, snapshot);
         }
         catch (OperationCanceledException)
         {
@@ -390,7 +386,11 @@ public sealed class WindowsSmtcMediaSessionProvider(
             readCancellationToken.ThrowIfCancellationRequested();
             var controlSession = session.ControlSession;
             var sourceApp = controlSession.SourceAppUserModelId;
-            mediaProperties ??= await TryGetMediaPropertiesAsync(controlSession, sourceApp, readCancellationToken);
+            mediaProperties ??= await TryGetMediaPropertiesAsync(
+                controlSession,
+                sourceApp,
+                readCancellationToken,
+                retryOnEmpty: HasGoodMetadataFor(sourceApp));
             var resolvedTimelineProperties = timelineProperties ?? controlSession.GetTimelineProperties();
             var resolvedPlaybackInfo = playbackInfo ?? controlSession.GetPlaybackInfo();
             var thumbnailReference = mediaProperties?.Thumbnail;
@@ -433,7 +433,8 @@ public sealed class WindowsSmtcMediaSessionProvider(
     private async Task<GlobalSystemMediaTransportControlsSessionMediaProperties> TryGetMediaPropertiesAsync(
         GlobalSystemMediaTransportControlsSession controlSession,
         string sourceApp,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool retryOnEmpty = false)
     {
         const int maxAttempts = 3;
         Exception? lastException = null;
@@ -444,12 +445,14 @@ public sealed class WindowsSmtcMediaSessionProvider(
             try
             {
                 var mediaProperties = await controlSession.TryGetMediaPropertiesAsync();
-                if (mediaProperties != null)
+                if (mediaProperties != null && (!retryOnEmpty || !IsEmptyMediaProperties(mediaProperties)))
                 {
                     return mediaProperties;
                 }
 
-                lastException = new InvalidOperationException("SMTC returned no media properties.");
+                lastException = mediaProperties is null
+                    ? new InvalidOperationException("SMTC returned no media properties.")
+                    : new InvalidOperationException("SMTC returned empty media properties.");
             }
             catch (Exception ex) when (IsIgnorableMediaPropertiesException(ex))
             {
@@ -464,6 +467,21 @@ public sealed class WindowsSmtcMediaSessionProvider(
 
         logger.LogWarning(lastException, "[媒体:SMTC] 重试后仍无法读取媒体属性：{SourceApp}", sourceApp);
         throw lastException ?? new InvalidOperationException("SMTC media properties could not be read.");
+    }
+
+    private bool HasGoodMetadataFor(string sourceApp)
+    {
+        return _lastGoodSnapshot is { } good
+            && string.Equals(good.SourceApp, sourceApp, StringComparison.Ordinal)
+            && !MediaSnapshotFilter.IsMetadataEmpty(good);
+    }
+
+    private static bool IsEmptyMediaProperties(
+        GlobalSystemMediaTransportControlsSessionMediaProperties mediaProperties)
+    {
+        return string.IsNullOrWhiteSpace(mediaProperties.Title)
+            && string.IsNullOrWhiteSpace(mediaProperties.Artist)
+            && string.IsNullOrWhiteSpace(mediaProperties.AlbumTitle);
     }
 
     private static bool IsIgnorableMediaPropertiesException(Exception exception)
@@ -485,6 +503,39 @@ public sealed class WindowsSmtcMediaSessionProvider(
         };
     }
 
+    private MediaSessionSnapshot? _lastGoodSnapshot;
+    private DateTimeOffset _lastGoodAt;
+
+    /// <summary>
+    /// 发布快照。切歌/启动瞬间的 <c>Changing</c> 快照常带空曲名，在抑制窗口内拦下，
+    /// 避免组件闪空白，也避免按空曲名触发一次无用的歌词搜索。
+    /// 超出窗口或换了来源就照常发布。
+    /// </summary>
+    private void Publish(
+        EventHandler<MediaSessionSnapshotEventArgs>? handlers,
+        MediaSessionSnapshot snapshot)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (MediaSnapshotFilter.ShouldSuppress(
+                _lastGoodSnapshot,
+                _lastGoodAt,
+                snapshot,
+                now,
+                MediaSnapshotFilter.DefaultWindow))
+        {
+            logger.LogDebug("[媒体:SMTC] 忽略瞬时空元数据快照：{SourceApp}", snapshot.SourceApp);
+            return;
+        }
+
+        CurrentSnapshot = snapshot;
+        if (!MediaSnapshotFilter.IsMetadataEmpty(snapshot))
+        {
+            _lastGoodSnapshot = snapshot;
+            _lastGoodAt = now;
+        }
+
+        Raise(handlers, snapshot);
+    }
     private void Raise(
         EventHandler<MediaSessionSnapshotEventArgs>? handlers,
         MediaSessionSnapshot? snapshot)
