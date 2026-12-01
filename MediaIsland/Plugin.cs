@@ -8,6 +8,7 @@ using ClassIsland.Core.Attributes;
 using ClassIsland.Core.Extensions.Registry;
 using ClassIsland.Core.Controls.Ruleset;
 using ClassIsland.Core.Models.Ruleset;
+using ClassIsland.Core.Models.Automation;
 using ClassIsland.Shared.Helpers;
 using ClassIsland.Shared;
 using MediaIsland.Components;
@@ -21,6 +22,8 @@ using MediaIsland.Services.Lyrics.Native;
 using MediaIsland.Services.Lyrics.Parsers;
 using MediaIsland.Services.Lyrics.Providers;
 using MediaIsland.Services.Media;
+using MediaIsland.Services.Media.Actions;
+using MediaIsland.Services.Media.Playback;
 using MediaIsland.Services.Media.Platform;
 using MediaIsland.Services.Media.SourceDisplay;
 using MediaIsland.Services.MediaLink;
@@ -79,6 +82,22 @@ namespace MediaIsland
             services.AddHostedService(provider => provider.GetRequiredService<MediaService>());
             services.AddSingleton<MediaRuleService>();
             services.AddHostedService(provider => provider.GetRequiredService<MediaRuleService>());
+
+            // 播放控制：平台差异由 IMediaPlaybackControl 收敛，行动只发命令。
+            services.AddSingleton<IMediaPlaybackControl, MediaPlaybackControl>();
+
+            // 行动分组：宿主按名称复用已存在的组，先建好才能带上图标——
+            // ProcessAddToGroup 遇到未建的组只会用名称新建，不给图标。
+            const string mediaActionGroup = "MediaIsland 媒体控制";
+            if (!IActionService.ActionMenuTree.Contains(mediaActionGroup))
+            {
+                IActionService.ActionMenuTree.Add(new ActionMenuTreeGroup(mediaActionGroup, "\uEBCB"));
+            }
+            services.AddAction<PlayMediaAction>();
+            services.AddAction<PauseMediaAction>();
+            services.AddAction<TogglePlayPauseAction>();
+            services.AddAction<NextTrackAction>();
+            services.AddAction<PreviousTrackAction>();
 
             // 注册媒体规则。宿主判定时调用处理器，宿主容器已就绪，服务因此惰性取一次。
             MediaRuleService? ruleServiceCache = null;
