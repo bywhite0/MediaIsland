@@ -517,53 +517,26 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             return;
         }
 
+        if (e.MediaInfo is null || e.ChangeKind is MediaInfoChangeKind.CurrentSession or MediaInfoChangeKind.MediaProperties)
+        {
+            await HandleMediaInfoAsync(e.MediaInfo);
+            return;
+        }
+
+        var external = _effectiveSource?.IsExternalMediaEffective == true;
         SetOutlineMedia(e.MediaInfo);
-        if (e.MediaInfo == null)
-        {
-            ResetSkippedLyricsSearchState();
-            ClearLyrics("没有可用的媒体会话");
-            return;
-        }
-
-        if (_effectiveSource?.IsExternalMediaEffective == true)
-        {
-            _clock.Update(e.MediaInfo);
-            switch (e.ChangeKind)
-            {
-                case MediaInfoChangeKind.CurrentSession:
-                case MediaInfoChangeKind.MediaProperties:
-                    await HandleMediaInfoAsync(e.MediaInfo);
-                    break;
-                case MediaInfoChangeKind.Playback:
-                case MediaInfoChangeKind.Timeline:
-                    RenderCurrentPositionOnce();
-                    UpdateRenderCadence();
-                    break;
-            }
-            return;
-        }
-
-        if (!CanSearchLyrics(e.MediaInfo))
+        if (!external && !CanSearchLyrics(e.MediaInfo))
         {
             return;
         }
 
         _clock.Update(e.MediaInfo);
-        switch (e.ChangeKind)
+        if (!external && e.ChangeKind == MediaInfoChangeKind.Playback)
         {
-            case MediaInfoChangeKind.CurrentSession:
-            case MediaInfoChangeKind.MediaProperties:
-                await HandleMediaInfoAsync(e.MediaInfo);
-                break;
-            case MediaInfoChangeKind.Playback:
-                _logger.LogInformation("[歌词] 播放状态：{Status}", e.MediaInfo.PlaybackInfo.PlaybackState);
-                RenderCurrentPositionOnce();
-                UpdateRenderCadence();
-                break;
-            case MediaInfoChangeKind.Timeline:
-                RenderCurrentPositionOnce();
-                break;
+            _logger.LogInformation("[歌词] 播放状态：{Status}", e.MediaInfo.PlaybackInfo.PlaybackState);
         }
+
+        RefreshPlaybackPresentation();
     }
 
     private MediaInfo? CurrentUiMediaInfo =>
@@ -607,7 +580,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
         }
     }
 
-    private void ApplyExternalLyrics(LyricsSearchResult? result)
+    private void ApplyExternalLyrics(LyricsSearchResult? result, MediaInfo? mediaUpdate = null)
     {
         var document = result?.Document;
 
@@ -617,12 +590,19 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
         // 比引用而非比值是刻意的：LyricsDocument 是 record，但其 Lines 是 List，
         // 值相等本就退化为引用相等；而注入存储在收到新歌词前一直返回同一实例。
         // document 为 null 时不走这条捷径：首次「未找到歌词」的状态文案还没设过。
+        bool sameDocument;
         lock (_syncLock)
         {
-            if (document is not null && ReferenceEquals(_currentLyrics, document))
+            sameDocument = document is not null && ReferenceEquals(_currentLyrics, document);
+        }
+        if (sameDocument)
+        {
+            if (mediaUpdate is not null)
             {
-                return;
+                _clock.Update(mediaUpdate);
+                RefreshPlaybackPresentation();
             }
+            return;
         }
 
         Interlocked.Increment(ref _searchVersion);
@@ -635,7 +615,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             _isInterludeAnimationActive = false;
         }
 
-        if (CurrentUiMediaInfo is { } media)
+        if ((mediaUpdate ?? CurrentUiMediaInfo) is { } media)
         {
             _clock.Update(media);
             _lastTitle = media.Title;
@@ -644,8 +624,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
 
         SetStatus(document == null ? "未找到歌词" : string.Empty);
         Dispatcher.UIThread.InvokeAsync(ApplyFixedLyricsContentWidth);
-        RenderCurrentPositionOnce();
-        UpdateRenderCadence();
+        RefreshPlaybackPresentation();
     }
 
     // 时长常晚于曲名到达，且可能只随 Timeline 事件到来，所以任何媒体变化都要记下；
@@ -676,8 +655,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             if (_effectiveSource?.IsExternalMediaEffective == true)
             {
                 ResetSkippedLyricsSearchState();
-                _clock.Update(info);
-                ApplyExternalLyrics(_effectiveSource.EffectiveLyrics);
+                ApplyExternalLyrics(_effectiveSource.EffectiveLyrics, info);
                 return;
             }
 
@@ -690,6 +668,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             if (string.Equals(info.Title, _lastTitle, StringComparison.Ordinal) &&
                 string.Equals(info.Artist, _lastArtist, StringComparison.Ordinal))
             {
+                RefreshPlaybackPresentation();
                 return;
             }
 
@@ -743,8 +722,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
 
                 SetStatus(document == null ? "未找到歌词" : string.Empty);
                 _ = Dispatcher.UIThread.InvokeAsync(ApplyFixedLyricsContentWidth);
-                RenderCurrentPositionOnce();
-                UpdateRenderCadence();
+                RefreshPlaybackPresentation();
             }
             finally
             {
@@ -794,8 +772,7 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
 
             SetStatus(string.Empty);
             ApplyFixedLyricsContentWidth();
-            RenderCurrentPositionOnce();
-            UpdateRenderCadence();
+            RefreshPlaybackPresentation();
         });
     }
 
@@ -804,8 +781,23 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
         RenderCurrentPositionOnce();
     }
 
+    private void RefreshPlaybackPresentation()
+    {
+        // 和 SetStatus 按同一优先级排队，先清状态文本，再按执行时的位置选行。
+        Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            RenderCurrentPositionOnce();
+            UpdateRenderCadence();
+        });
+    }
+
     private void RenderCurrentPositionOnce()
     {
+        if (!_isLoaded)
+        {
+            return;
+        }
+
         LyricsDocument? lyrics;
         bool wordMode;
         TimeSpan position;
@@ -857,7 +849,12 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
 
         if (activeLines.Count == 0)
         {
-            HideInterludeDots();
+            // A seek or repeat can land before the first line. Do not leave the old last line visible.
+            if (_isShowingInterlude || _isShowingActiveLines)
+            {
+                ClearActiveLineVisuals();
+                UpdateEmptyVisibility();
+            }
             return;
         }
 
@@ -882,41 +879,28 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
             }
         }
 
-        Dispatcher.UIThread.Post(() =>
+        if (linesChanged)
         {
-            if (!_isLoaded)
+            // 活跃集合有重叠时，按行做进入/离开动画；仅在硬切换
+            // （无共享行索引）时重放整组件双层滑动/淡入淡出。
+            var animateFullTransition = ShouldAnimateFullLineTransition(previousIndices, lineIndices);
+            RebuildActiveLineVisuals(activeLines, wordMode, position, animateFullTransition, previousIndices);
+        }
+        else
+        {
+            foreach (var visual in _activeLineVisuals)
             {
-                return;
-            }
-
-            if (linesChanged)
-            {
-                // 活跃集合有重叠时，按行做进入/离开动画；仅在硬切换
-                // （无共享行索引）时重放整组件双层滑动/淡入淡出。
-                var animateFullTransition = ShouldAnimateFullLineTransition(previousIndices, lineIndices);
-                RebuildActiveLineVisuals(
-                    activeLines,
-                    wordMode,
-                    position,
-                    animateFullTransition,
-                    previousIndices);
-            }
-            else
-            {
-                foreach (var visual in _activeLineVisuals)
+                if (visual.WordPresenter != null)
                 {
-                    if (visual.WordPresenter != null)
-                    {
-                        visual.WordPresenter.Position = position;
-                        // 解析函数可能在行已上屏后才到位（时长随时间线事件才到），逐帧补上；赋同一实例是空操作
-                        visual.WordPresenter.OutlineStyleResolver = OutlineFor(visual.WordPresenter.Line);
-                    }
+                    visual.WordPresenter.Position = position;
+                    // 解析函数可能在行已上屏后才到位（时长随时间线事件才到），逐帧补上；赋同一实例是空操作
+                    visual.WordPresenter.OutlineStyleResolver = OutlineFor(visual.WordPresenter.Line);
                 }
             }
+        }
 
-            _isCurrentTextStatus = false;
-            UpdateEmptyVisibility();
-        });
+        _isCurrentTextStatus = false;
+        UpdateEmptyVisibility();
     }
 
     private bool ShouldAnimateFullLineTransition(int[] previousIndices, int[] nextIndices) =>
@@ -927,42 +911,20 @@ public partial class LyricsComponent : ComponentBase<LyricsComponentConfig>
 
     private void UpdateInterlude(LyricsInterlude interlude, TimeSpan position)
     {
-        Dispatcher.UIThread.Post(() =>
+        if (_isShowingInterlude && _interludeDots != null)
         {
-            if (!_isLoaded)
-            {
-                return;
-            }
-
-            if (_isShowingInterlude && _interludeDots != null)
-            {
-                _interludeDots.StartTime = interlude.StartTime;
-                _interludeDots.EndTime = interlude.EndTime;
-                _interludeDots.Position = position;
-                _interludeDots.HorizontalAlignment = ResolveInterludeHorizontalAlignment(interlude.IsNextDuet);
-                _isCurrentTextStatus = false;
-                UpdateEmptyVisibility();
-                return;
-            }
-
+            _interludeDots.StartTime = interlude.StartTime;
+            _interludeDots.EndTime = interlude.EndTime;
+            _interludeDots.Position = position;
+            _interludeDots.HorizontalAlignment = ResolveInterludeHorizontalAlignment(interlude.IsNextDuet);
+        }
+        else
+        {
             RebuildInterludeVisual(interlude, position);
-            _isCurrentTextStatus = false;
-            UpdateEmptyVisibility();
-        });
-    }
+        }
 
-    private void HideInterludeDots()
-    {
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (!_isShowingInterlude)
-            {
-                return;
-            }
-
-            ClearActiveLineVisuals();
-            UpdateEmptyVisibility();
-        });
+        _isCurrentTextStatus = false;
+        UpdateEmptyVisibility();
     }
 
     /// <summary>

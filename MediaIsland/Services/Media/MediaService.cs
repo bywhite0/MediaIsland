@@ -175,7 +175,10 @@ public sealed class MediaService(
             snapshot.Duration,
             snapshot.PlaybackInfo,
             thumbnail,
-            snapshot.Thumbnail);
+            snapshot.Thumbnail)
+        {
+            TimelineTiming = snapshot.TimelineTiming
+        };
     }
 
     private static async Task<Bitmap?> ResolveThumbnailAsync(

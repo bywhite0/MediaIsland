@@ -1,5 +1,6 @@
 using MediaIsland.Windows.Helpers;
 using Microsoft.Extensions.Logging;
+using Windows.Media;
 using Windows.Media.Control;
 using WindowsMediaController;
 
@@ -245,7 +246,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
 
     private async void OnAnyPlaybackStateChanged(
         MediaManager.MediaSession session,
-        GlobalSystemMediaTransportControlsSessionPlaybackInfo playbackInfo)
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo _)
     {
         try
         {
@@ -254,7 +255,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None, playbackInfo: playbackInfo);
+            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None);
             if (snapshot == null)
             {
                 ClearUnavailableSnapshot(session, PlaybackChanged);
@@ -313,7 +314,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
 
     private async void OnAnyTimelinePropertyChanged(
         MediaManager.MediaSession session,
-        GlobalSystemMediaTransportControlsSessionTimelineProperties timelineProperties)
+        GlobalSystemMediaTransportControlsSessionTimelineProperties _)
     {
         try
         {
@@ -322,7 +323,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 return;
             }
 
-            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None, timelineProperties: timelineProperties);
+            var snapshot = await BuildSnapshotAsync(session, CancellationToken.None);
             if (snapshot == null)
             {
                 ClearUnavailableSnapshot(session, TimelineChanged);
@@ -367,9 +368,7 @@ public sealed class WindowsSmtcMediaSessionProvider(
     private async Task<MediaSessionSnapshot?> BuildSnapshotAsync(
         MediaManager.MediaSession? session,
         CancellationToken cancellationToken,
-        GlobalSystemMediaTransportControlsSessionMediaProperties? mediaProperties = null,
-        GlobalSystemMediaTransportControlsSessionTimelineProperties? timelineProperties = null,
-        GlobalSystemMediaTransportControlsSessionPlaybackInfo? playbackInfo = null)
+        GlobalSystemMediaTransportControlsSessionMediaProperties? mediaProperties = null)
     {
         if (session?.ControlSession == null)
         {
@@ -391,8 +390,10 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 sourceApp,
                 readCancellationToken,
                 retryOnEmpty: HasGoodMetadataFor(sourceApp));
-            var resolvedTimelineProperties = timelineProperties ?? controlSession.GetTimelineProperties();
-            var resolvedPlaybackInfo = playbackInfo ?? controlSession.GetPlaybackInfo();
+            readCancellationToken.ThrowIfCancellationRequested();
+            // 元数据读取可能等待重试。一起读取此刻的时间轴和状态，不复用等待前的事件参数。
+            var timeline = controlSession.GetTimelineProperties();
+            var playback = controlSession.GetPlaybackInfo();
             var thumbnailReference = mediaProperties?.Thumbnail;
             MediaThumbnail? thumbnail = thumbnailReference == null
                 ? null
@@ -412,12 +413,17 @@ public sealed class WindowsSmtcMediaSessionProvider(
                 mediaProperties?.Title,
                 mediaProperties?.Artist,
                 mediaProperties?.AlbumTitle,
-                resolvedTimelineProperties.Position,
-                resolvedTimelineProperties.EndTime,
-                new MediaPlaybackInfo(
-                    MapPlaybackState(resolvedPlaybackInfo.PlaybackStatus),
-                    resolvedPlaybackInfo.PlaybackRate),
-                thumbnail);
+                timeline.Position,
+                timeline.EndTime,
+                new MediaPlaybackInfo(MapPlaybackState(playback.PlaybackStatus), playback.PlaybackRate),
+                thumbnail)
+            {
+                TimelineTiming = new MediaTimelineTiming(
+                    timeline.LastUpdatedTime,
+                    timeline.StartTime,
+                    playback.AutoRepeatMode == MediaPlaybackAutoRepeatMode.Track,
+                    session.InstanceId)
+            };
         }
         catch (OperationCanceledException)
         {

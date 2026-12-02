@@ -309,6 +309,10 @@ namespace WindowsMediaController
             /// <seealso href="https://docs.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssession.sourceappusermodelid"/>
             public readonly string Id;
 
+            private static long _nextInstanceId;
+            // 一个应用重新注册 SMTC 会话后可能沿用同一个 AUMID。
+            internal long InstanceId { get; } = Interlocked.Increment(ref _nextInstanceId);
+
             internal MediaManager MediaManagerInstance;
 
             private CancellationTokenSource _mediaPropertiesReadCts;

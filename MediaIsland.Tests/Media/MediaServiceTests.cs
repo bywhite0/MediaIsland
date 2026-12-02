@@ -49,6 +49,29 @@ public sealed class MediaServiceTests
         Assert.Equal(TimeSpan.FromSeconds(3), change.MediaInfo?.Position);
     }
 
+    [Fact]
+    public async Task TimelineTiming_IsPassedThroughToLocalMediaInfo()
+    {
+        var timing = new MediaTimelineTiming(DateTimeOffset.UnixEpoch, TimeSpan.Zero, true, 7);
+        var session = new StubSessionProvider
+        {
+            CurrentSnapshot = Snapshot("Song A", positionSeconds: 1) with { TimelineTiming = timing }
+        };
+        using var service = CreateService(session);
+        await service.StartAsync(CancellationToken.None);
+
+        Assert.Equal(timing, service.CurrentMediaInfo?.TimelineTiming);
+        var completion = new TaskCompletionSource<MediaInfoChangedEventArgs>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        service.MediaInfoChanged += (_, args) => completion.TrySetResult(args);
+        var updated = timing with { PositionUpdatedAt = timing.PositionUpdatedAt.AddSeconds(2), IsSingleTrackRepeat = false };
+        session.RaiseTimeline(Snapshot("Song A", positionSeconds: 3) with { TimelineTiming = updated });
+
+        var change = await completion.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(updated, change.MediaInfo?.TimelineTiming);
+        Assert.Equal(TimeSpan.FromSeconds(3), change.MediaInfo?.Position);
+    }
+
     private static MediaService CreateService(StubSessionProvider session)
     {
         var platform = new StubPlatformProvider(session);
